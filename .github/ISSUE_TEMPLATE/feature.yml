@@ -1,0 +1,15 @@
+name: Sugestão de funcionalidade
+description: Ideia de melhoria
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qual problema isso resolve
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Lembre que o GovernorWeb é somente leitura nos tenants monitorados.

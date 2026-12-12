@@ -1,0 +1,128 @@
+/**
+ * Acesso ao banco com isolamento por organização.
+ *
+ * Regra: código de aplicação NUNCA usa o cliente base diretamente para ler ou gravar
+ * dados de organização. Tudo passa por `comOrganizacao`, que abre uma transação e
+ * define o contexto (`app.org_id` e `app.operador_id`) só para ela. Sem esse contexto,
+ * as políticas de RLS do PostgreSQL não devolvem nenhuma linha.
+ */
+import "server-only";
+import { z } from "zod";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient, type Prisma } from "@/generated/prisma/client";
+import { log } from "@/lib/log";
+
+const globalParaPrisma = globalThis as unknown as { prismaBase?: PrismaClient };
+
+function criarCliente(): PrismaClient {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL não configurada.");
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+}
+
+/** Cliente base. Uso restrito a este módulo e ao login (função SECURITY DEFINER). */
+const prismaBase = globalParaPrisma.prismaBase ?? criarCliente();
+if (process.env.NODE_ENV !== "production") globalParaPrisma.prismaBase = prismaBase;
+
+const esquemaContexto = z.object({
+  organizacaoId: z.uuid(),
+  operadorId: z.uuid(),
+});
+
+export type ContextoOrganizacao = z.infer<typeof esquemaContexto>;
+export type TransacaoOrganizacao = Prisma.TransactionClient;
+
+/**
+ * Executa `fn` numa transação presa à organização e ao operador informados.
+ * O contexto é validado antes de chegar ao banco; `set_config(..., true)` vale
+ * só até o fim da transação, então não vaza para outra requisição do pool.
+ */
+export async function comOrganizacao<T>(
+  contexto: ContextoOrganizacao,
+  fn: (tx: TransacaoOrganizacao) => Promise<T>,
+): Promise<T> {
+  const { organizacaoId, operadorId } = esquemaContexto.parse(contexto);
+
+  return prismaBase.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.org_id', ${organizacaoId}, true), set_config('app.operador_id', ${operadorId}, true)`;
+    return fn(tx);
+  });
+}
+
+/**
+ * Contexto só do operador (sem organização ativa). Serve para listar as
+ * organizações de que ele é membro, logo depois do login.
+ */
+export async function comOperador<T>(operadorId: string, fn: (tx: TransacaoOrganizacao) => Promise<T>): Promise<T> {
+  const id = z.uuid().parse(operadorId);
+  return prismaBase.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.operador_id', ${id}, true)`;
+    return fn(tx);
+  });
+}
+
+/** Registra o login e devolve o id do operador. Único acesso a `operador` sem contexto. */
+export async function registrarLoginOperador(dados: {
+  provedor: "ENTRA" | "GOOGLE";
+  sujeito: string;
+  email: string;
+  nome: string;
+}): Promise<string> {
+  const entrada = z
+    .object({
+      provedor: z.enum(["ENTRA", "GOOGLE"]),
+      sujeito: z.string().min(1).max(255),
+      // Entra nem sempre traz a claim `email`; o fallback é o UPN. Não é usado para autorização.
+      email: z.string().trim().min(3).max(320),
+      nome: z.string().max(200),
+    })
+    .parse(dados);
+
+  const linhas = await prismaBase.$queryRaw<{ id: string }[]>`
+    SELECT operador_registrar_login(${entrada.provedor}, ${entrada.sujeito}, ${entrada.email}, ${entrada.nome}) AS id`;
+  const id = linhas[0]?.id;
+  if (!id) throw new Error("Falha ao registrar o login do operador.");
+  return id;
+}
+
+export type TipoEventoSeguranca =
+  | "LOGIN"
+  | "LOGIN_NEGADO"
+  | "LOGOUT"
+  | "TOTP_CONFIGURACAO_INICIADA"
+  | "TOTP_ATIVADO"
+  | "TOTP_VALIDADO"
+  | "TOTP_FALHOU"
+  | "TOTP_BLOQUEADO"
+  | "SESSAO_EXPIRADA"
+  | "SESSAO_REVOGADA";
+
+/**
+ * Grava um evento de segurança da plataforma (login, MFA, sessão).
+ * Nunca lança: uma falha de log não pode derrubar o login, mas fica registrada no log da aplicação.
+ */
+export async function registrarEventoSeguranca(evento: {
+  tipo: TipoEventoSeguranca;
+  operadorId: string | null;
+  provedor?: "ENTRA" | "GOOGLE";
+  detalhes?: Record<string, string | number | boolean | null>;
+}): Promise<void> {
+  try {
+    const operadorId = evento.operadorId === null ? null : z.uuid().parse(evento.operadorId);
+    await prismaBase.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.operador_id', ${operadorId ?? ""}, true)`;
+      await tx.$executeRaw`
+        INSERT INTO evento_seguranca (tipo, operador_id, provedor, detalhes)
+        VALUES (${evento.tipo}, ${operadorId}::uuid, ${evento.provedor ?? null}, ${JSON.stringify(evento.detalhes ?? {})}::jsonb)`;
+    });
+  } catch (erro) {
+    // Só o nome do erro: a mensagem do driver pode conter valores de parâmetros.
+    log.erro("falha ao gravar evento de segurança", { tipo: evento.tipo, erro: erro instanceof Error ? erro.name : "desconhecido" });
+  }
+  log.info("evento de segurança", { tipo: evento.tipo, operadorId: evento.operadorId, provedor: evento.provedor });
+}
+
+/** Revoga todas as sessões do operador (logout em todos os dispositivos). */
+export async function revogarSessoes(operadorId: string): Promise<void> {
+  await comOperador(operadorId, (tx) => tx.$executeRaw`SELECT operador_revogar_sessoes()`);
+}

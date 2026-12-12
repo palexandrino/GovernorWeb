@@ -1,0 +1,45 @@
+/**
+ * Registro no log de auditoria da plataforma.
+ *
+ * O banco define sequência, horário e hashes (trigger `auditoria_encadear`).
+ * Aqui só validamos e enviamos o conteúdo, sem dados sensíveis.
+ */
+import "server-only";
+import { z } from "zod";
+import type { TransacaoOrganizacao } from "@/lib/db/prisma";
+
+export const ACOES_AUDITORIA = [
+  "LOGIN",
+  "LOGIN_NEGADO",
+  "TOTP_ATIVADO",
+  "TOTP_FALHOU",
+  "ORGANIZACAO_SELECIONADA",
+  "CONECTOR_CRIADO",
+  "CONECTOR_REMOVIDO",
+  "TIMELINE_CONSULTADA",
+  "EXPORTACAO_GERADA",
+] as const;
+
+const esquemaRegistro = z.object({
+  organizacaoId: z.uuid(),
+  operadorId: z.uuid().nullable(),
+  acao: z.enum(ACOES_AUDITORIA),
+  alvoTipo: z.string().max(100).optional(),
+  alvoId: z.string().max(255).optional(),
+  // Detalhes curtos e estruturados. Nunca token, segredo ou conteúdo de evento coletado.
+  detalhes: z.record(z.string().max(60), z.union([z.string().max(500), z.number(), z.boolean(), z.null()])).default({}),
+  ip: z.union([z.ipv4(), z.ipv6()]).optional(),
+});
+
+export type RegistroAuditoriaEntrada = z.input<typeof esquemaRegistro>;
+
+/** Precisa rodar dentro de `comOrganizacao`, para a RLS aceitar a inserção. */
+export async function registrarAuditoria(tx: TransacaoOrganizacao, entrada: RegistroAuditoriaEntrada): Promise<void> {
+  const r = esquemaRegistro.parse(entrada);
+  await tx.$executeRaw`
+    INSERT INTO registro_auditoria
+      (organizacao_id, operador_id, acao, alvo_tipo, alvo_id, detalhes, ip, seq, criado_em, hash_anterior, hash)
+    VALUES
+      (${r.organizacaoId}::uuid, ${r.operadorId}::uuid, ${r.acao}, ${r.alvoTipo ?? null}, ${r.alvoId ?? null},
+       ${JSON.stringify(r.detalhes)}::jsonb, ${r.ip ?? null}::inet, 0, now(), '\\x'::bytea, '\\x'::bytea)`;
+}

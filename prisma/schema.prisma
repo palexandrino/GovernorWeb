@@ -1,0 +1,169 @@
+// GovernorWeb — modelo de dados
+//
+// O SQL das migrações é escrito à mão (prisma/migrations), porque inclui
+// Row-Level Security, triggers e funções que o Prisma não gera.
+// Este arquivo espelha as tabelas para gerar o cliente tipado.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Organizacao {
+  id       String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nome     String
+  criadaEm DateTime @default(now()) @map("criada_em") @db.Timestamptz(6)
+
+  membros     Membro[]
+  conectores  Conector[]
+  pessoas     Pessoa[]
+  auditorias  RegistroAuditoria[]
+
+  @@map("organizacao")
+}
+
+model Operador {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provedor       String
+  sujeitoExterno String    @map("sujeito_externo")
+  email          String
+  nome           String
+  sessaoVersao   Int       @default(1) @map("sessao_versao")
+  ultimoLoginEm  DateTime? @map("ultimo_login_em") @db.Timestamptz(6)
+  criadoEm       DateTime  @default(now()) @map("criado_em") @db.Timestamptz(6)
+
+  mfa        OperadorMfa?
+  membros    Membro[]
+  auditorias RegistroAuditoria[]
+  eventos    EventoSeguranca[]
+
+  @@unique([provedor, sujeitoExterno])
+  @@map("operador")
+}
+
+/// Segundo fator. A RLS só mostra a linha do próprio operador.
+model OperadorMfa {
+  operadorId     String   @id @map("operador_id") @db.Uuid
+  segredoCifrado String   @map("segredo_cifrado")
+  ativo          Boolean  @default(false)
+  ultimoPasso    BigInt?  @map("ultimo_passo")
+  atualizadoEm   DateTime @default(now()) @map("atualizado_em") @db.Timestamptz(6)
+
+  operador Operador @relation(fields: [operadorId], references: [id], onDelete: Cascade)
+
+  @@map("operador_mfa")
+}
+
+model Membro {
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  operadorId    String   @map("operador_id") @db.Uuid
+  papel         String
+  criadoEm      DateTime @default(now()) @map("criado_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  operador    Operador    @relation(fields: [operadorId], references: [id], onDelete: Cascade)
+
+  @@id([organizacaoId, operadorId])
+  @@index([operadorId], map: "membro_operador_idx")
+  @@map("membro")
+}
+
+model Conector {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId        String    @map("organizacao_id") @db.Uuid
+  tipo                 String
+  nome                 String
+  identificadorExterno String    @map("identificador_externo")
+  estado               String    @default("PENDENTE")
+  ultimaColetaEm       DateTime? @map("ultima_coleta_em") @db.Timestamptz(6)
+  criadoEm             DateTime  @default(now()) @map("criado_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  contas      Conta[]
+
+  @@unique([organizacaoId, tipo, identificadorExterno])
+  @@unique([organizacaoId, id])
+  @@map("conector")
+}
+
+model Pessoa {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId  String   @map("organizacao_id") @db.Uuid
+  nomeExibicao   String   @map("nome_exibicao")
+  emailPrincipal String?  @map("email_principal")
+  matricula      String?
+  situacao       String   @default("DESCONHECIDA")
+  criadaEm       DateTime @default(now()) @map("criada_em") @db.Timestamptz(6)
+  atualizadaEm   DateTime @default(now()) @map("atualizada_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  contas      Conta[]
+
+  @@unique([organizacaoId, id])
+  @@index([organizacaoId, emailPrincipal], map: "pessoa_email_idx")
+  @@map("pessoa")
+}
+
+model Conta {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  conectorId    String    @map("conector_id") @db.Uuid
+  pessoaId      String?   @map("pessoa_id") @db.Uuid
+  idExterno     String    @map("id_externo")
+  login         String?
+  nomeExibicao  String?   @map("nome_exibicao")
+  tipo          String
+  habilitada    Boolean?
+  ultimoLoginEm DateTime? @map("ultimo_login_em") @db.Timestamptz(6)
+  dados         Json      @default("{}")
+  coletadaEm    DateTime  @default(now()) @map("coletada_em") @db.Timestamptz(6)
+
+  conector Conector @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  pessoa   Pessoa?  @relation(fields: [organizacaoId, pessoaId], references: [organizacaoId, id])
+
+  @@unique([conectorId, idExterno])
+  @@index([organizacaoId, pessoaId], map: "conta_pessoa_idx")
+  @@map("conta")
+}
+
+/// Append-only. Inserção só por src/lib/auditoria.ts; sequência e hashes são definidos pelo banco.
+model RegistroAuditoria {
+  id            String   @id @db.Uuid
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  seq           BigInt
+  criadoEm      DateTime @map("criado_em") @db.Timestamptz(6)
+  operadorId    String?  @map("operador_id") @db.Uuid
+  acao          String
+  alvoTipo      String?  @map("alvo_tipo")
+  alvoId        String?  @map("alvo_id")
+  detalhes      Json     @default("{}")
+  ip            String?  @db.Inet
+  hashAnterior  Bytes    @map("hash_anterior")
+  hash          Bytes
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Restrict)
+  operador    Operador?   @relation(fields: [operadorId], references: [id], onDelete: Restrict)
+
+  @@unique([organizacaoId, seq])
+  @@index([organizacaoId, alvoTipo, alvoId], map: "registro_auditoria_alvo_idx")
+  @@map("registro_auditoria")
+}
+
+/// Append-only. Eventos de login e MFA, que acontecem antes de haver organização.
+model EventoSeguranca {
+  id         BigInt   @id @default(autoincrement())
+  criadoEm   DateTime @default(dbgenerated("clock_timestamp()")) @map("criado_em") @db.Timestamptz(6)
+  tipo       String
+  operadorId String?  @map("operador_id") @db.Uuid
+  provedor   String?
+  detalhes   Json     @default("{}")
+
+  operador Operador? @relation(fields: [operadorId], references: [id], onDelete: Restrict)
+
+  @@index([operadorId, criadoEm], map: "evento_seguranca_operador_idx")
+  @@map("evento_seguranca")
+}

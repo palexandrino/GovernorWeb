@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1.7
+# GovernorWeb — imagens da aplicação e da migração
+#
+#   docker build -t governorweb:<versao> .                      (aplicação, Next.js standalone)
+#   docker build --target migracao -t governorweb-migracao:<versao> .   (migrações do banco)
+
+FROM node:22-alpine AS dependencias
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+
+FROM node:22-alpine AS build
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=dependencias /app/node_modules ./node_modules
+COPY . .
+RUN npx prisma generate && npx next build
+
+# ─── Tarefas de banco: migração (roles + prisma migrate deploy) e bootstrap.
+#     Nunca roda junto com a aplicação. ───
+FROM node:22-alpine AS migracao
+WORKDIR /app
+# Cliente psql 16 (tem \getenv) e raízes públicas para verificar o TLS do Azure PostgreSQL.
+RUN apk add --no-cache postgresql16-client ca-certificates
+COPY --from=dependencias --chown=node:node /app/node_modules ./node_modules
+COPY --chown=node:node package.json prisma.config.ts ./
+COPY --chown=node:node prisma ./prisma
+COPY --chown=node:node infra/db ./infra/db
+COPY --chown=node:node scripts/bootstrap.ts ./scripts/bootstrap.ts
+USER node
+# Baixa os binários do Prisma no build, para a migração não depender de internet ao rodar.
+RUN DATABASE_URL_MIGRATE="postgresql://x@localhost/x" npx prisma version > /dev/null
+CMD ["sh", "infra/db/migrar.sh"]
+
+# ─── Aplicação (padrão: último estágio) ───
+FROM node:22-alpine AS execucao
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+# Usuário sem privilégio; o sistema de arquivos pode rodar como somente leitura
+# (montar /app/.next/cache e /tmp como tmpfs).
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build --chown=node:node /app/public ./public
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

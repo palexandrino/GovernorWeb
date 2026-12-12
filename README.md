@@ -1,0 +1,336 @@
+<p align="center">
+  <img src="docs/imagens/banner.svg" alt="GovernorWeb — Governança de identidade e postura de nuvem, somente leitura" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/palexandrino/GovernorWeb/actions/workflows/ci.yml"><img src="https://github.com/palexandrino/GovernorWeb/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/palexandrino/GovernorWeb/actions/workflows/codeql.yml"><img src="https://github.com/palexandrino/GovernorWeb/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/palexandrino/GovernorWeb"><img src="https://api.scorecard.dev/projects/github.com/palexandrino/GovernorWeb/badge" alt="OpenSSF Scorecard"></a>
+  <img src="https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white" alt="Next.js 16">
+  <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript estrito">
+  <img src="https://img.shields.io/badge/PostgreSQL-RLS-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL com RLS">
+  <img src="https://img.shields.io/badge/Azure-Bicep-0078D4?logo=microsoftazure&logoColor=white" alt="Azure Bicep">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-teal" alt="Licença MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#-destaques">Destaques</a> ·
+  <a href="#-telas">Telas</a> ·
+  <a href="#-casos-de-uso">Casos de uso</a> ·
+  <a href="#-como-funciona">Como funciona</a> ·
+  <a href="#-segurança">Segurança</a> ·
+  <a href="#-como-rodar-localmente">Como rodar</a> ·
+  <a href="#-implantação-no-azure">Azure</a> ·
+  <a href="#-roadmap">Roadmap</a>
+</p>
+
+---
+
+O **GovernorWeb** é uma plataforma open source de governança de identidade e postura de nuvem para **Microsoft** (Entra ID, Microsoft 365, Azure, Azure DevOps e Active Directory local) e **Google Workspace**. Ele responde, numa tela só:
+
+> **Quem é esta pessoa, a que ela tem acesso em todos os tenants, quais devices são dela e o que ela fez?**
+
+O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
+
+> [!NOTE]
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **Fase 0 (fundação de segurança)** está pronta: autenticação com MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure. Os conectores e as telas de identidade chegam na **Fase 1a**.
+
+## ✨ Destaques
+
+| Recurso | O que entrega |
+| --- | --- |
+| 👁️ **Somente leitura por desenho** | Permissões só de leitura em cada tenant e um cliente HTTP único com allowlist fechada de host, método, caminho e cabeçalhos. Um teste tenta escrever por cada conector e exige que falhe. |
+| 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID, Google Workspace, AD e Azure DevOps, com contas, grupos, roles, RBAC herdado, MFA, licenças e devices. *(Fase 1a/1b)* |
+| 🕓 **Timeline de atividade** | Sign-ins, auditoria de diretório, Azure Activity, Unified Audit Log do M365 e Reports API do Google numa linha do tempo por pessoa, com retenção própria. *(Fase 1a)* |
+| 🧹 **Contas órfãs** | Pessoa desligada ou inativa com conta ainda ativa em qualquer sistema. *(Fase 1a)* |
+| 🏢 **Multi-tenant de verdade** | Organização → tenants e domínios → subscriptions, numa visão só, com isolamento por Row-Level Security no banco. |
+| 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
+| 🧾 **Trilha de auditoria íntegra** | Log append-only com hash encadeado calculado pelo banco. Com a timeline, passa a registrar também quem consultou a atividade de quem (LGPD). |
+| 🔐 **MFA para todo operador** | Login corporativo (Entra ID ou Google, sem convidados) e TOTP próprio, com bloqueio de replay e de força bruta. |
+| 🔗 **Ponte com o GRCWeb** | Métricas de identidade e nuvem viram evidência de controle no [GRCWeb](https://github.com/palexandrino/GRCWeb). *(Fase 2)* |
+
+## 🖥 Telas
+
+Telas da Fase 0, com dados fictícios de demonstração (organizações, pessoa e chave TOTP inventadas). O painel mostra zero porque os conectores chegam na Fase 1a.
+
+### Login corporativo
+Entra ID ou Google Workspace; o segundo fator é pedido em seguida. As mensagens de erro são genéricas e não revelam se a conta existe.
+
+<img src="docs/screenshots/01-login.png" alt="Tela de login com Microsoft Entra ID e Google Workspace" width="100%">
+
+### Ativação do MFA
+TOTP obrigatório para todo operador, com QR Code e chave manual. O segredo é cifrado com AES-256-GCM no banco.
+
+<img src="docs/screenshots/03-mfa-ativacao.png" alt="Ativação do segundo fator com QR Code" width="100%">
+
+<details>
+<summary><b>Escolha da organização e painel</b></summary>
+
+O operador só vê as organizações das quais é membro, com o papel em cada uma. A escolha é validada no servidor.
+
+<img src="docs/screenshots/05-escolha-organizacao.png" alt="Escolha da organização com papel Admin ou Leitor" width="100%">
+
+<img src="docs/screenshots/06-painel-visao-geral.png" alt="Painel com conectores, pessoas e contas" width="100%">
+
+</details>
+
+<details>
+<summary><b>Confirmação do MFA e acesso negado</b></summary>
+
+<img src="docs/screenshots/04-mfa-confirmacao.png" alt="Confirmação do código de 6 dígitos" width="100%">
+
+<img src="docs/screenshots/02-login-acesso-negado.png" alt="Login com mensagem de acesso negado" width="100%">
+
+</details>
+
+## 🎯 Casos de uso
+
+#### Desligamento sem conta esquecida
+A pessoa saiu da empresa, foi desativada no Entra, mas continua ativa no Google Workspace, no AD local ou no Azure DevOps. O GovernorWeb liga as contas à mesma pessoa e aponta o que sobrou.
+
+#### Quem é admin de verdade
+Global Admins, roles elegíveis no PIM, Owner herdado por management group, super admins do Google e grupos privilegiados do AD, numa lista só, com quem não usa MFA resistente a phishing em destaque.
+
+#### Investigação de incidente
+"O que essa conta fez nos últimos dias?" vira uma consulta na timeline da pessoa, com sign-ins, mudanças no diretório e ações no M365 e no Google. Como o GovernorWeb guarda a própria cópia, a resposta existe mesmo depois que a origem apagou o log.
+
+#### Revisão periódica de acesso
+Campanhas em que o gestor confirma ou pede revogação. A decisão fica registrada como evidência para ISO 27001 (A.5.18), PCI DSS (7.2.4) e LGPD. A revogação é uma recomendação, executada pelo processo de quem usa. *(Fase 1c)*
+
+#### Consultorias e áreas que atendem vários ambientes
+Vários clientes ou empresas do grupo, cada um com seus tenants, sob um único painel, com os dados de cada organização isolados no banco.
+
+#### Evidência contínua para o GRC
+Em vez de um print por trimestre, o controle "administradores com MFA" é medido a cada coleta e enviado ao GRCWeb com valor, data e escopo. *(Fase 2)*
+
+### Quem faz o quê
+
+| Perfil | Uso típico |
+| --- | --- |
+| **ADMIN** | Área de SI ou de identidade: conecta tenants, gerencia membros da organização e consulta a trilha de auditoria. |
+| **LEITOR** | Auditoria, gestão ou SOC: consulta pessoas, acessos, timeline e achados, sem alterar configuração. |
+
+Os dois perfis existem por organização. Um operador pode ser ADMIN numa organização e LEITOR em outra, e não enxerga as organizações das quais não é membro.
+
+## ⚙ Como funciona
+
+```mermaid
+flowchart LR
+    subgraph Fontes["Tenants monitorados (só leitura)"]
+        MS["Microsoft<br/>Entra · M365 · Azure"]
+        GW["Google Workspace"]
+        AD["AD on-premises"]
+        DO["Azure DevOps"]
+    end
+
+    subgraph Plataforma["GovernorWeb"]
+        COL["Coletores<br/>cliente HTTP com allowlist"]
+        DB[("PostgreSQL 16<br/>RLS por organização<br/>auditoria com hash encadeado")]
+        WEB["Painel web<br/>Next.js · MFA"]
+    end
+
+    OP["👤 Operador"]
+    GRC["GRCWeb<br/>(Fase 2)"]
+    SIEM["Sentinel · syslog · webhook"]
+
+    MS -->|"GET / consultas"| COL
+    GW -->|"GET .readonly"| COL
+    DO -->|"GET"| COL
+    AD -.->|"coletor local, só saída HTTPS"| COL
+    COL --> DB
+    WEB --> DB
+    OP -->|"OIDC + TOTP"| WEB
+    DB -->|"métricas (pull, token só leitura)"| GRC
+    DB -->|"eventos e achados em OCSF"| SIEM
+```
+
+1. **Consentimento:** cada tenant aprova um app coletor com permissões só de leitura. As permissões, o motivo de cada uma e como revogar ficam em [docs/permissions.md](docs/permissions.md).
+2. **Coleta:** os coletores leem inventário e logs de forma incremental, por cursor, e normalizam os eventos num esquema comum baseado em OCSF.
+3. **Pessoa unificada:** cada conta e cada evento são ligados a uma pessoa, por e-mail, UPN, employeeId ou vínculo manual.
+4. **Postura e detecção:** regras declarativas apontam o que está fora do esperado (admin sem MFA, conta órfã, convidado antigo, app com permissão alta).
+5. **Saída:** o painel mostra; integrações levam eventos e achados ao SIEM, a tickets e, na Fase 2, ao GRCWeb. Ninguém age no tenant pelo GovernorWeb.
+
+A visão completa (módulos, modelo de acesso por plataforma, pipeline de logs, requisitos não funcionais e riscos) está em **[docs/arquitetura.md](docs/arquitetura.md)**.
+
+## 🔒 Segurança
+
+O GovernorWeb concentra o mapa de acessos e a atividade de organizações inteiras. Para um atacante, seria um alvo de altíssimo valor, por isso a segurança dele é o próprio argumento do projeto. Cada bloco passa por revisão independente antes de entrar, e os achados ainda abertos ficam registrados com prazo em [docs/security-exceptions.md](docs/security-exceptions.md).
+
+| Camada | Controles |
+| --- | --- |
+| **Tenants monitorados** | Permissões só de leitura; cliente HTTP único com allowlist de host, método, caminho e cabeçalhos; corpos de consulta validados por esquema estrito e re-serializados; sem redirecionamento; teste de escrita bloqueada por conector |
+| **Autenticação** | OIDC com Entra ID (sem convidados B2B) ou Google (domínio restrito); TOTP obrigatório, com segredo cifrado, bloqueio de replay e limites de tentativa |
+| **Sessão** | JWT cifrado (JWE) em cookie `__Secure-`; inatividade de 2 h e limite absoluto de 12 h; revogação de todas as sessões no logout; papel e vínculo revalidados no banco |
+| **Isolamento** | Row-Level Security com FORCE; a aplicação usa uma role que não é dona das tabelas e não tem BYPASSRLS; contexto de organização por transação; testes negativos de vazamento |
+| **Integridade** | Trilha de auditoria append-only com hash SHA-256 encadeado calculado pelo banco e verificação da cadeia; funções `SECURITY DEFINER` com `search_path` fixo |
+| **Dados** | AES-256-GCM com id de chave e AAD; logger com redação de campos sensíveis; privilégio concedido por id estável, nunca por e-mail |
+| **Navegador** | CSP com nonce e `strict-dynamic`, `frame-ancestors 'none'`, HSTS e demais cabeçalhos de segurança |
+| **Infraestrutura (Azure)** | Rede privada com NSGs; PostgreSQL e Key Vault sem acesso público; segredos só no Key Vault, lidos por identidade gerenciada; painel restrito a faixas de IP; migração e bootstrap em container privado, apagado ao fim; TLS verificado |
+| **Cadeia de suprimentos** | CodeQL, Semgrep, gitleaks, OSV-Scanner, Trivy (dependências, IaC e imagens), SBOM CycloneDX, OpenSSF Scorecard, Dependabot e Actions fixadas por SHA |
+
+Mais detalhes:
+
+- Modelo de ameaças (STRIDE): [docs/threat-model.md](docs/threat-model.md)
+- Política e canal privado de reporte: [SECURITY.md](SECURITY.md)
+- Regras de desenvolvimento seguro: [CLAUDE.md](CLAUDE.md), seção "Padrão de segurança e qualidade"
+
+## 🧱 Stack
+
+| Camada | Tecnologia |
+| --- | --- |
+| Web | Next.js 16 (App Router), React 19, TypeScript estrito, Tailwind 4 |
+| Autenticação | NextAuth (Entra ID e Google), TOTP com otplib |
+| Validação | Zod |
+| Banco | PostgreSQL 16, Prisma 7 com adapter `pg`, RLS |
+| Testes | Vitest (unitários e contra PostgreSQL real) |
+| Infraestrutura | Docker, Bicep (Azure Container Apps ou App Service, PostgreSQL Flexible Server, Key Vault, NAT Gateway) |
+| CI | GitHub Actions |
+
+<details>
+<summary><b>Estrutura do projeto</b></summary>
+
+```text
+src/
+  app/                  telas (login, MFA, escolha de organização, painel) e rotas de API
+  components/           componentes visuais
+  lib/
+    auth.ts             NextAuth, sessão, MFA e eventos de segurança
+    coleta/             cliente HTTP somente leitura e política de allowlist
+    db/                 Prisma com contexto de organização (RLS)
+    cripto.ts, log.ts   cifragem e logger com redação
+  proxy.ts              CSP com nonce e cabeçalhos de segurança
+prisma/                 schema e migrações (SQL revisado à mão: RLS, triggers, funções)
+scripts/bootstrap.ts    primeira organização e primeiro ADMIN
+infra/
+  db/                   roles do banco, migração e bootstrap em container
+  azure/                Bicep (Container Apps, Web App, base comum) e scripts de implantação
+docs/                   arquitetura, implantação, permissões, ameaças e exceções
+```
+
+</details>
+
+## 🚀 Como rodar localmente
+
+Pré-requisitos: Node.js 22.12+, Docker e um app registration no Entra ID (ou cliente OAuth do Google) de um **tenant de laboratório seu**.
+
+```bash
+cp .env.example .env                 # preencha os valores
+docker compose up -d db              # PostgreSQL 16 em 127.0.0.1:5432
+
+# Roles do banco (uma vez; pode repetir para trocar senhas)
+docker compose exec -T db psql -U postgres -d governorweb \
+  -v owner_password=SENHA_OWNER -v app_password=SENHA_APP < infra/db/00-roles.sql
+
+npm ci
+npm run prisma:deploy                # aplica as migrações com a role dona
+npm run dev                          # http://localhost:3000
+```
+
+Na primeira instalação, entre no painel uma vez, configure o TOTP e rode o bootstrap. O privilégio é dado pelo id estável do operador, nunca pelo e-mail:
+
+```bash
+npm run bootstrap -- --listar                                   # mostra quem já fez login
+npm run bootstrap -- --organizacao "Minha Empresa" --operador <id>
+```
+
+<details>
+<summary><b>Variáveis de ambiente</b></summary>
+
+| Variável | Para quê |
+| --- | --- |
+| `DATABASE_URL` | Conexão da aplicação (role `governorweb_app`, sem posse das tabelas) |
+| `DATABASE_URL_MIGRATE` | Conexão de migração e bootstrap (role `governorweb_owner`) |
+| `NEXTAUTH_URL`, `NEXTAUTH_SECRET` | URL pública e segredo da sessão (`openssl rand -base64 48`) |
+| `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_TENANT_ID` | Login dos operadores com Entra ID (GUID do tenant, não `common`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_ALLOWED_DOMAIN` | Login com Google (opcional, domínio obrigatório) |
+| `TOTP_ENCRYPTION_KEY` | Chave AES-256 dos segredos TOTP (`openssl rand -hex 32`) |
+| `POSTGRES_SUPERUSER_PASSWORD` | Só para o PostgreSQL do docker-compose local |
+
+O modelo comentado está em [.env.example](.env.example).
+
+</details>
+
+### Comandos
+
+```bash
+npm run lint && npm run typecheck
+npm test                             # unitários (allowlist, escrita bloqueada, cifragem, logs)
+npm run test:db                      # RLS e auditoria contra PostgreSQL real
+```
+
+## ☁ Implantação no Azure
+
+Dois caminhos prontos, com a mesma base segura:
+
+| | Azure Container Apps | App Service (Web App) |
+| --- | --- | --- |
+| Template | `infra/azure/containerapps.bicep` | `infra/azure/webapp.bicep` |
+| Custo base | Por uso da réplica | Plano B1 ou superior |
+| Rede | VNet com workload profiles e NAT Gateway | VNet Integration com "route all" e NAT Gateway |
+
+```bash
+infra/azure/implantar.sh containerapps <resource-group>    # ou: webapp
+infra/azure/bootstrap.sh <resource-group> --listar
+```
+
+O script implanta em três etapas: **base e segredos**, **migração** (em container privado; o script espera o fim, exige sucesso e apaga o container) e **aplicação**. Os segredos entram por variáveis de ambiente e vão direto para o Key Vault. Passo a passo em **[docs/implantacao-azure.md](docs/implantacao-azure.md)**.
+
+## 🗺 Roadmap
+
+Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de segurança e da comparação com ferramentas de mercado de ISPM, IGA, ITDR e CSPM. Sugestões e contribuições são bem-vindas pelas [issues](https://github.com/palexandrino/GovernorWeb/issues).
+
+### ✅ Fase 0 — Fundação de segurança (entregue)
+- [x] Login com Entra ID ou Google, TOTP obrigatório e sessão com limite absoluto e revogação.
+- [x] Isolamento por organização com Row-Level Security (FORCE) e testes negativos.
+- [x] Trilha de auditoria append-only com hash encadeado e verificação da cadeia.
+- [x] Cliente HTTP somente leitura com allowlist e teste de escrita bloqueada.
+- [x] CI com CodeQL, Semgrep, gitleaks, OSV-Scanner, Trivy, SBOM e Scorecard.
+- [x] Implantação no Azure (Container Apps ou Web App) com rede privada, Key Vault e migração bloqueante.
+- [x] Revisão independente de segurança do código e da infraestrutura.
+
+### 🧑‍💼 Fase 1a — Identidade e atividade (v0.1)
+- [ ] **Conectores e onboarding:** tenants Microsoft e domínios Google, assistente de consentimento e teste de permissões antes da primeira coleta.
+- [ ] **Identity 360:** pessoa unificada, contas, grupos, roles do Entra (ativas e elegíveis no PIM), Azure RBAC herdado, roles do Google, MFA e licenças.
+- [ ] **Timeline de atividade** por pessoa, com filtros, busca e exportação CSV/JSON.
+- [ ] **Postura de identidade:** admin sem MFA resistente a phishing, excesso de Global Admins, contas inativas, convidados antigos, autenticação legada, lacunas de Conditional Access.
+- [ ] **Contas órfãs** entre sistemas.
+- [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
+
+### 🖥 Fase 1b — Mais fontes (v0.2)
+- [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
+- [ ] **Certificados e segredos:** só metadados, com alerta de vencimento.
+- [ ] **Devices da pessoa:** AD, Entra, Intune (opcional) e Google, sem MDM.
+- [ ] **Azure DevOps:** usuários, grupos, nível de acesso e auditoria.
+
+### 🚨 Fase 1c — Detecção e resposta (v0.3)
+- [ ] **Detecções** no estilo Sigma: viagem impossível, falhas seguidas de sucesso, rajada de MFA, novo admin, consentimento de app com permissão alta.
+- [ ] **Score de risco** por pessoa (privilégio, exposição e detecções).
+- [ ] **Drift** entre coletas, com alertas por e-mail e webhook.
+- [ ] **Revisão de acesso** com decisão registrada como evidência.
+- [ ] **Integrações de saída:** Microsoft Sentinel, syslog/CEF, webhook e tickets (Azure DevOps ou Jira).
+
+### ☁ Fase 1d — Postura de nuvem e SaaS (v0.4)
+- [ ] **CSPM Azure** via Resource Graph, com custo e forecast.
+- [ ] **Postura M365 e Google Workspace** com baselines CISA SCuBA e testes do Maester.
+- [ ] Módulo PowerShell opcional para Exchange e Teams.
+
+### 🔗 Fase 2 — Ponte com o GRCWeb
+- [ ] Catálogo versionado de métricas por controle, com limiar esperado.
+- [ ] Mapeamento para ISO 27001, PCI DSS, LGPD e CIS.
+- [ ] API só leitura para o GRCWeb consumir; divergência entre "conforme" e métrica aparece dos dois lados.
+
+### 🔭 Depois
+- [ ] Agentes de IA e identidades não humanas como classe própria.
+- [ ] AWS e GCP.
+- [ ] Interface em inglês.
+
+## 📄 Licença
+
+[MIT](LICENSE) © 2026 Patrick Figueiredo Alexandrino
+
+## 👤 Autor
+
+**Patrick Figueiredo Alexandrino** · Segurança da Informação (SecOps, Cloud Security e GRC)
+
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-pfalexandrino-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/pfalexandrino)
+[![GitHub](https://img.shields.io/badge/GitHub-palexandrino-181717?logo=github&logoColor=white)](https://github.com/palexandrino)

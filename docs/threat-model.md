@@ -1,0 +1,48 @@
+# Modelo de ameaças
+
+Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atualizado a cada bloco que cria ou altera uma fronteira.
+
+## Ativos
+
+| Ativo | Por que importa |
+| --- | --- |
+| Credencial do app coletor (certificado ou federated credential) | Dá leitura em todos os tenants que consentiram |
+| Inventário de identidades, acessos e devices | Mapa de ataque pronto para um invasor |
+| Timeline de atividade | Dado pessoal (LGPD) e evidência forense |
+| Log de auditoria da plataforma | Prova de quem viu o quê dentro do GovernorWeb |
+| Segredo TOTP dos operadores | Segundo fator do painel |
+
+## Fronteiras de confiança
+
+1. Navegador do operador → aplicação web
+2. Aplicação web → PostgreSQL
+3. Coletor → APIs dos tenants (Microsoft Graph, Azure Resource Manager, Google APIs)
+4. Coletor on-premises (AD) → GovernorWeb, só de saída
+5. GovernorWeb → destinos de saída (SIEM, webhook, ticket)
+6. Operador do deploy → Azure (Resource Manager, Key Vault, tarefas de banco)
+
+## Análise STRIDE (Fase 0)
+
+| # | Fronteira | Ameaça | Categoria | Mitigação | Estado |
+| --- | --- | --- | --- | --- | --- |
+| T1 | 1 | Sessão roubada ou forjada | Spoofing | JWT cifrado (JWE) em cookie `__Secure-`, HttpOnly, SameSite; inatividade de 2 h e limite absoluto de 12 h; revogação por versão de sessão (logout invalida todos os tokens); TOTP obrigatório para todos | Fase 0 |
+| T2 | 1 | XSS injetando script no painel | Tampering | CSP com nonce e `strict-dynamic`; React escapa saída; `dangerouslySetInnerHTML` proibido no lint | Fase 0 |
+| T3 | 1 | Clickjacking | Tampering | `frame-ancestors 'none'` e `X-Frame-Options: DENY` | Fase 0 |
+| T4 | 1 | Força bruta ou replay no TOTP | Spoofing | Limite por operador (5 em 15 min e 15 por dia); gravação atômica do passo usado; eventos TOTP_FALHOU e TOTP_BLOQUEADO no log de segurança | Fase 0 |
+| T5 | 2 | Operador de uma organização lê dados de outra (IDOR) | Information disclosure | RLS com FORCE e role de app não dona das tabelas; contexto de organização por transação; testes negativos | Fase 0 |
+| T6 | 2 | Alteração ou apagamento do log de auditoria | Repudiation | Append-only (sem UPDATE/DELETE para a app e triggers que recusam); hash encadeado sobre o conteúdo canônico versionado; funções com search_path fixo e sem tabela temporária para a app. Âncora externa da cabeça da cadeia: ver docs/security-exceptions.md | Fase 0 (âncora: Fase 1a) |
+| T7 | 2 | SQL injection | Tampering | Prisma parametrizado; `$queryRawUnsafe`/`$executeRawUnsafe` proibidos por regra de lint; SQL cru só por template tag | Fase 0 |
+| T8 | 3 | Bug ou código malicioso faz o coletor escrever num tenant | Tampering / Elevation | Permissões só de leitura; cliente HTTP único com allowlist de host, método, caminho e cabeçalhos; corpos validados com esquema estrito e re-serializados; lint proíbe fetch/http direto nos coletores; teste de escrita por conector | Fase 0 |
+| T9 | 3 | SSRF: o coletor é induzido a chamar um host interno | Information disclosure | Allowlist fechada de hosts; HTTPS obrigatório; sem redirecionamento automático para fora da lista | Fase 0 |
+| T10 | 3 | Vazamento da credencial do app coletor | Spoofing | Sem client secret; certificado no Key Vault ou federated credential; nada no banco | Fase 0 |
+| T11 | 5 | Webhook de saída aponta para rede interna | Information disclosure | Bloqueio de IP privado, loopback e metadata; só HTTPS | Fase 1c |
+| T12 | 4 | Coletor on-premises falsificado envia dados forjados | Spoofing / Tampering | Credencial por coletor, mTLS ou token assinado de curta duração | Fase 1b |
+| T13 | todas | Token, segredo ou dado pessoal em log | Information disclosure | Logger estruturado (src/lib/log.ts) com redação de campos sensíveis; erros genéricos para o usuário | Fase 0 |
+| T14 | todas | Dependência comprometida | Tampering | Lockfile, Dependabot, OSV-Scanner, SBOM, OpenSSF Scorecard | Fase 0 |
+| T15 | 1 | Convidado B2B ou conta com e-mail igual vira administrador | Elevation | Login Entra recusa convidados (claim `idp`); bootstrap e privilégios usam o id estável do operador, nunca o e-mail | Fase 0 |
+| T17 | 6 | Senha de banco ou segredo da aplicação vaza no histórico do deploy | Information disclosure | Parâmetros `@secure()` lidos de variáveis de ambiente; nenhum output com segredo; segredos gravados direto no Key Vault; container da tarefa de banco apagado ao fim | Fase 0 |
+| T18 | 2 | Outro workload na VNet (ou rede conectada por peering) alcança o banco ou o Key Vault | Elevation / Information disclosure | Banco e Key Vault sem acesso público; NSG libera 5432 só para aplicação e migração e 443 do Key Vault só para a aplicação | Fase 0 |
+| T19 | 1 | Painel exposto para a internet inteira | Spoofing | Restrição de IP obrigatória (Container Apps e App Service); o script e o template recusam faixa `/0`; SCM do App Service segue as mesmas regras e sem publicação básica | Fase 0 |
+| T20 | 6 | Senha de role em texto aparece em log do PostgreSQL ou na linha de comando | Information disclosure | Servidor recebe só verificador SCRAM-SHA-256; senhas passam por variável de ambiente; TLS verificado (`verify-full`, `sslaccept=strict`) | Fase 0 |
+| T21 | 2 | Versão nova sobe contra esquema antigo ou migração falha em silêncio | Tampering | Deploy em três etapas; a aplicação só é atualizada depois de a migração terminar com código 0 | Fase 0 |
+| T16 | 2 | Membro LEITOR se promove ou lê o segredo MFA de outro | Elevation / Information disclosure | Escrita em `membro` exige ADMIN pela própria RLS; MFA em tabela visível só ao dono | Fase 0 |

@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+/*
+ * Identidade visual do GovernorWeb: mesma base escura do GRCWeb (slate),
+ * com teal como cor de destaque para diferenciar os dois produtos.
+ */
+@theme {
+  --color-marca-50: #f0fdfa;
+  --color-marca-300: #5eead4;
+  --color-marca-400: #2dd4bf;
+  --color-marca-500: #14b8a6;
+  --color-marca-600: #0d9488;
+  --color-marca-700: #0f766e;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-slate-950);
+  color: var(--color-slate-100);
+  font-family: var(--font-sans);
+}
