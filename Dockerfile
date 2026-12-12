@@ -4,12 +4,12 @@
 #   docker build -t governorweb:<versao> .                      (aplicação, Next.js standalone)
 #   docker build --target migracao -t governorweb-migracao:<versao> .   (migrações do banco)
 
-FROM node:22-alpine AS dependencias
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS dependencias
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=dependencias /app/node_modules ./node_modules
@@ -19,7 +19,7 @@ RUN DATABASE_URL_MIGRATE="postgresql://build@localhost/build" npx prisma generat
 
 # ─── Tarefas de banco: migração (roles + prisma migrate deploy) e bootstrap.
 #     Nunca roda junto com a aplicação. ───
-FROM node:22-alpine AS migracao
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS migracao
 WORKDIR /app
 # Cliente psql da versão atual do Alpine (compatível com o servidor 16 e com \getenv)
 # e raízes públicas para verificar o TLS do Azure PostgreSQL.
@@ -39,7 +39,7 @@ RUN DATABASE_URL_MIGRATE="postgresql://x@localhost/x" node_modules/.bin/prisma v
 CMD ["sh", "infra/db/migrar.sh"]
 
 # ─── Aplicação (padrão: último estágio) ───
-FROM node:22-alpine AS execucao
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS execucao
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \

@@ -16,6 +16,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Implantação no Azure por Container Apps (workload profiles) ou App Service (Web App), com base comum em módulo, NAT Gateway, NSGs, segredos gravados no Key Vault a partir de parâmetros seguros e `implantar.sh` em três etapas (base, migração aguardada e verificada em Container Instances privado, aplicação).
 
 ### Corrigido
+- Imagens base fixadas por digest (Dockerfile, docker-compose e CI); link direto de reporte privado no SECURITY.md; Dependabot sem saltos de versão principal do `@types/node`.
 - Primeira execução do CI no GitHub: geração do cliente Prisma sem `DATABASE_URL_MIGRATE` (job de lint e `docker build`); falso positivo do gitleaks nos IDs públicos de roles do Azure; Dependabot com `cooldown` de 7 dias e sem saltos de versão principal do Node; scripts com quebra de linha LF fixada no `.gitattributes`; cliente Prisma criado no primeiro uso (o `next build` não tem banco); aviso de lint no `scram.mjs`; tipos de rota do Next gerados antes do typecheck (`next typegen`); cliente psql pelo pacote atual do Alpine; npm e corepack removidos das imagens finais (CVEs do node-tar embutido no npm).
 
 ### Segurança

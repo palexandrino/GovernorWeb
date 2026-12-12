@@ -10,8 +10,9 @@ O projeto está em desenvolvimento ativo, antes da 1.0. Só a versão mais recen
 
 **Não abra uma issue pública.** Use o reporte privado do GitHub:
 
-1. Na página do repositório, abra a aba **Security**.
-2. Clique em **Report a vulnerability**.
+1. Abra o formulário privado: https://github.com/palexandrino/GovernorWeb/security/advisories/new
+   (ou, na página do repositório, aba **Security** → **Report a vulnerability**).
+2. Se não puder usar o GitHub, contato pelo LinkedIn: https://www.linkedin.com/in/pfalexandrino
 3. Descreva o problema, o impacto e os passos para reproduzir.
 
 Prazos que o mantenedor se compromete a seguir:

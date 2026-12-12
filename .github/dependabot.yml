@@ -16,6 +16,9 @@ updates:
       # Versão principal do TypeScript só junto com o suporte do eslint-config-next.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # Tipos do Node acompanham o runtime (Node 22 LTS), não a versão mais nova.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
