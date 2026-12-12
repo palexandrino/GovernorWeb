@@ -4,12 +4,12 @@
 #   docker build -t governorweb:<versao> .                      (aplicação, Next.js standalone)
 #   docker build --target migracao -t governorweb-migracao:<versao> .   (migrações do banco)
 
-FROM node:22-alpine AS dependencias
+FROM node:25-alpine AS dependencias
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=dependencias /app/node_modules ./node_modules
@@ -18,7 +18,7 @@ RUN npx prisma generate && npx next build
 
 # ─── Tarefas de banco: migração (roles + prisma migrate deploy) e bootstrap.
 #     Nunca roda junto com a aplicação. ───
-FROM node:22-alpine AS migracao
+FROM node:25-alpine AS migracao
 WORKDIR /app
 # Cliente psql 16 (tem \getenv) e raízes públicas para verificar o TLS do Azure PostgreSQL.
 RUN apk add --no-cache postgresql16-client ca-certificates
@@ -33,7 +33,7 @@ RUN DATABASE_URL_MIGRATE="postgresql://x@localhost/x" npx prisma version > /dev/
 CMD ["sh", "infra/db/migrar.sh"]
 
 # ─── Aplicação (padrão: último estágio) ───
-FROM node:22-alpine AS execucao
+FROM node:25-alpine AS execucao
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
