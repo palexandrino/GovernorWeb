@@ -5,10 +5,18 @@
 // Uso: node infra/db/scram.mjs NOME_DA_VARIAVEL   (lê a senha da variável de ambiente)
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 
+// Só as duas variáveis esperadas: o nome vem da linha de comando e não pode apontar
+// para outra variável do ambiente.
+const PERMITIDAS = new Set(["OWNER_PASSWORD", "APP_PASSWORD"]);
 const nome = process.argv[2];
-const senha = nome ? process.env[nome] : undefined;
+if (!nome || !PERMITIDAS.has(nome)) {
+  console.error("Uso: node infra/db/scram.mjs OWNER_PASSWORD|APP_PASSWORD");
+  process.exit(1);
+}
+// eslint-disable-next-line security/detect-object-injection -- `nome` validado contra a lista acima
+const senha = process.env[nome];
 if (!senha) {
-  console.error("Informe o nome de uma variável de ambiente com a senha.");
+  console.error(`${nome} está vazia.`);
   process.exit(1);
 }
 // Sem SASLprep: senhas não ASCII podem não bater com o cliente. Exigimos ASCII imprimível.

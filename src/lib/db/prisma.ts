@@ -20,9 +20,15 @@ function criarCliente(): PrismaClient {
   return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
 }
 
-/** Cliente base. Uso restrito a este módulo e ao login (função SECURITY DEFINER). */
-const prismaBase = globalParaPrisma.prismaBase ?? criarCliente();
-if (process.env.NODE_ENV !== "production") globalParaPrisma.prismaBase = prismaBase;
+/**
+ * Cliente base, criado no primeiro uso (e não ao importar o módulo): o `next build`
+ * importa as rotas para coletar metadados e não tem DATABASE_URL.
+ * Uso restrito a este módulo e ao login (função SECURITY DEFINER).
+ */
+function base(): PrismaClient {
+  globalParaPrisma.prismaBase ??= criarCliente();
+  return globalParaPrisma.prismaBase;
+}
 
 const esquemaContexto = z.object({
   organizacaoId: z.uuid(),
@@ -43,7 +49,7 @@ export async function comOrganizacao<T>(
 ): Promise<T> {
   const { organizacaoId, operadorId } = esquemaContexto.parse(contexto);
 
-  return prismaBase.$transaction(async (tx) => {
+  return base().$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.org_id', ${organizacaoId}, true), set_config('app.operador_id', ${operadorId}, true)`;
     return fn(tx);
   });
@@ -55,7 +61,7 @@ export async function comOrganizacao<T>(
  */
 export async function comOperador<T>(operadorId: string, fn: (tx: TransacaoOrganizacao) => Promise<T>): Promise<T> {
   const id = z.uuid().parse(operadorId);
-  return prismaBase.$transaction(async (tx) => {
+  return base().$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.operador_id', ${id}, true)`;
     return fn(tx);
   });
@@ -78,7 +84,7 @@ export async function registrarLoginOperador(dados: {
     })
     .parse(dados);
 
-  const linhas = await prismaBase.$queryRaw<{ id: string }[]>`
+  const linhas = await base().$queryRaw<{ id: string }[]>`
     SELECT operador_registrar_login(${entrada.provedor}, ${entrada.sujeito}, ${entrada.email}, ${entrada.nome}) AS id`;
   const id = linhas[0]?.id;
   if (!id) throw new Error("Falha ao registrar o login do operador.");
@@ -109,7 +115,7 @@ export async function registrarEventoSeguranca(evento: {
 }): Promise<void> {
   try {
     const operadorId = evento.operadorId === null ? null : z.uuid().parse(evento.operadorId);
-    await prismaBase.$transaction(async (tx) => {
+    await base().$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.operador_id', ${operadorId ?? ""}, true)`;
       await tx.$executeRaw`
         INSERT INTO evento_seguranca (tipo, operador_id, provedor, detalhes)
