@@ -21,8 +21,9 @@ RUN DATABASE_URL_MIGRATE="postgresql://build@localhost/build" npx prisma generat
 #     Nunca roda junto com a aplicação. ───
 FROM node:22-alpine AS migracao
 WORKDIR /app
-# Cliente psql 16 (tem \getenv) e raízes públicas para verificar o TLS do Azure PostgreSQL.
-RUN apk add --no-cache postgresql16-client ca-certificates
+# Cliente psql da versão atual do Alpine (compatível com o servidor 16 e com \getenv)
+# e raízes públicas para verificar o TLS do Azure PostgreSQL.
+RUN apk add --no-cache postgresql-client ca-certificates
 COPY --from=dependencias --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
