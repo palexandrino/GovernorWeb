@@ -30,8 +30,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
-    "@types/node": "^22.20.8",
+    "@tailwindcss/turbopack": "4.3.5",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
@@ -41,9 +41,9 @@
     "eslint-config-next": "16.5.1",
     "eslint-plugin-security": "^4.2.1",
     "prisma": "^7.10.1",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "tsx": "^4.23.15",
-    "typescript": "^5",
+    "typescript": "^7",
     "vitest": "^5.1.2"
   },
   "description": "Governança de identidade e postura de nuvem, somente leitura, para Microsoft e Google Workspace.",
