@@ -40,5 +40,5 @@ DATABASE_URL_MIGRATE="$(node -e 'const e=encodeURIComponent; process.stdout.writ
 export DATABASE_URL_MIGRATE
 
 echo "2/2 Aplicando as migrações..."
-npx prisma migrate deploy
+node_modules/.bin/prisma migrate deploy
 echo "Migração concluída."

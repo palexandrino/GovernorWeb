@@ -29,9 +29,13 @@ COPY --chown=node:node package.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
 COPY --chown=node:node infra/db ./infra/db
 COPY --chown=node:node scripts/bootstrap.ts ./scripts/bootstrap.ts
+# O npm e o corepack que vêm na imagem base não são usados em execução e trazem
+# dependências próprias (ex.: node-tar) com CVEs. Saem da imagem final.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 USER node
 # Baixa os binários do Prisma no build, para a migração não depender de internet ao rodar.
-RUN DATABASE_URL_MIGRATE="postgresql://x@localhost/x" npx prisma version > /dev/null
+RUN DATABASE_URL_MIGRATE="postgresql://x@localhost/x" node_modules/.bin/prisma version > /dev/null
 CMD ["sh", "infra/db/migrar.sh"]
 
 # ─── Aplicação (padrão: último estágio) ───
@@ -46,6 +50,10 @@ ENV NODE_ENV=production \
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
+# O npm e o corepack que vêm na imagem base não são usados em execução e trazem
+# dependências próprias (ex.: node-tar) com CVEs. Saem da imagem final.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 USER node
 EXPOSE 3000
 CMD ["node", "server.js"]
