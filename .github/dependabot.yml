@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Espera alguns dias antes de propor uma versão nova: reduz o risco de pacote
+    # comprometido logo após a publicação (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     groups:
       dependencias-de-desenvolvimento:
@@ -12,7 +16,19 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Espera alguns dias antes de propor uma versão nova: reduz o risco de pacote
+    # comprometido logo após a publicação (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    # Espera alguns dias antes de propor uma versão nova: reduz o risco de pacote
+    # comprometido logo após a publicação (ataques à cadeia de suprimentos).
+    cooldown:
+      default-days: 7
+    ignore:
+      # Fica no Node 22 (LTS); versões ímpares não são LTS e a troca de LTS é decisão manual.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

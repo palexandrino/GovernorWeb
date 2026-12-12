@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Scripts e arquivos que rodam em containers Linux: sempre LF, mesmo em clone no Windows.
+*.sh text eol=lf
+*.sql text eol=lf
+*.mjs text eol=lf
+Dockerfile text eol=lf

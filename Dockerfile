@@ -14,7 +14,8 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=dependencias /app/node_modules ./node_modules
 COPY . .
-RUN npx prisma generate && npx next build
+# A geração do cliente não conecta no banco; a variável só satisfaz o prisma.config.ts.
+RUN DATABASE_URL_MIGRATE="postgresql://build@localhost/build" npx prisma generate && npx next build
 
 # ─── Tarefas de banco: migração (roles + prisma migrate deploy) e bootstrap.
 #     Nunca roda junto com a aplicação. ───

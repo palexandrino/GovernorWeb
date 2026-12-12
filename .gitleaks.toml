@@ -1,0 +1,15 @@
+# Configuração do gitleaks: regras padrão + exceções justificadas.
+# Toda exceção aqui é um falso positivo conferido, nunca um segredo real.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "IDs públicos de roles nativas do Azure (não são segredos)"
+# Key Vault Secrets User e AcrPull: identificadores fixos e documentados pela Microsoft
+# (https://learn.microsoft.com/azure/role-based-access-control/built-in-roles).
+# A regra generic-api-key confunde o GUID com chave por causa do nome "Secrets".
+regexes = [
+  "4633458b-17de-408a-b874-0445c86b69e6",
+  "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+]

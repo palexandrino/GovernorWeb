@@ -15,6 +15,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - CI com CodeQL, Semgrep, gitleaks, OSV-Scanner, Trivy, SBOM e OpenSSF Scorecard; Dockerfile sem root.
 - Implantação no Azure por Container Apps (workload profiles) ou App Service (Web App), com base comum em módulo, NAT Gateway, NSGs, segredos gravados no Key Vault a partir de parâmetros seguros e `implantar.sh` em três etapas (base, migração aguardada e verificada em Container Instances privado, aplicação).
 
+### Corrigido
+- Primeira execução do CI no GitHub: geração do cliente Prisma sem `DATABASE_URL_MIGRATE` (job de lint e `docker build`); falso positivo do gitleaks nos IDs públicos de roles do Azure; Dependabot com `cooldown` de 7 dias e sem saltos de versão principal do Node; scripts com quebra de linha LF fixada no `.gitattributes`.
+
 ### Segurança
 - Revisão independente da implantação Azure: migração bloqueante com código de saída verificado e container apagado; senhas das roles reaplicadas a cada deploy e enviadas só como verificador SCRAM; TLS verificado na migração; NSGs no banco e no Key Vault; logs do Container Apps sem chave do workspace; recusa de faixa `/0` no painel; `.dockerignore` cobrindo certificados e estado de IaC.
 - Auditoria independente da Fase 0: corpos de consulta validados com esquema estrito e re-serializados; allowlist de cabeçalhos; funções do banco com search_path fixo e app sem tabela temporária; MFA em tabela própria; escrita de membros só por ADMIN; sessão com limite absoluto e revogação; log de eventos de segurança; bootstrap por id estável; recusa de convidados B2B; AES-GCM com tag e IV fixos e id de chave.

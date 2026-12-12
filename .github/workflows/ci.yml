@@ -17,6 +17,9 @@ jobs:
   qualidade:
     name: Lint, tipos e testes
     runs-on: ubuntu-latest
+    env:
+      # O prisma.config.ts exige a variável; a geração do cliente não conecta no banco.
+      DATABASE_URL_MIGRATE: postgresql://ci@localhost:5432/ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
