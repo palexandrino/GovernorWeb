@@ -27,6 +27,10 @@ updates:
     # comprometido logo após a publicação (ataques à cadeia de suprimentos).
     cooldown:
       default-days: 7
+    # Uma PR por semana com todas as actions, em vez de uma por action.
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /
     schedule:
