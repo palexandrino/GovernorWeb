@@ -23,7 +23,9 @@ FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdc
 WORKDIR /app
 # Cliente psql da versão atual do Alpine (compatível com o servidor 16 e com \getenv)
 # e raízes públicas para verificar o TLS do Azure PostgreSQL.
-RUN apk add --no-cache postgresql-client ca-certificates
+# apk upgrade aplica correções do Alpine publicadas depois do digest fixado
+# (ex.: busybox CVE-2026-124747), sem esperar a imagem base ser republicada.
+RUN apk upgrade --no-cache && apk add --no-cache postgresql-client ca-certificates
 COPY --from=dependencias --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
@@ -53,7 +55,8 @@ COPY --from=build --chown=node:node /app/public ./public
 # O npm e o corepack que vêm na imagem base não são usados em execução e trazem
 # dependências próprias (ex.: node-tar) com CVEs. Saem da imagem final.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+ && apk upgrade --no-cache
 USER node
 EXPOSE 3000
 CMD ["node", "server.js"]
