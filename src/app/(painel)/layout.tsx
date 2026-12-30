@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import Marca from "@/components/Marca";
 import MenuOperador from "@/components/MenuOperador";
+import NavPainel from "@/components/NavPainel";
 import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
 
@@ -18,6 +19,7 @@ export default async function PainelLayout({ children }: LayoutProps<"/">) {
           <Marca subtitulo={organizacao?.nome ?? "Organização"} />
           <MenuOperador nome={sessao.nome} papel={sessao.papel} />
         </div>
+        <NavPainel admin={sessao.papel === "ADMIN"} />
       </header>
       <div className="w-full flex-1">{children}</div>
     </div>

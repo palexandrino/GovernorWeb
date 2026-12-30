@@ -46,13 +46,37 @@ export type TransacaoOrganizacao = Prisma.TransactionClient;
 export async function comOrganizacao<T>(
   contexto: ContextoOrganizacao,
   fn: (tx: TransacaoOrganizacao) => Promise<T>,
+  opcoes: { timeoutMs?: number } = {},
 ): Promise<T> {
   const { organizacaoId, operadorId } = esquemaContexto.parse(contexto);
+  // Telas usam o limite padrão; a gravação de uma coleta pede mais tempo explicitamente.
+  const timeout = Math.min(Math.max(opcoes.timeoutMs ?? 5_000, 1_000), 600_000);
 
-  return base().$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.org_id', ${organizacaoId}, true), set_config('app.operador_id', ${operadorId}, true)`;
-    return fn(tx);
-  });
+  return base().$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.org_id', ${organizacaoId}, true), set_config('app.operador_id', ${operadorId}, true)`;
+      return fn(tx);
+    },
+    { timeout, maxWait: 10_000 },
+  );
+}
+
+/**
+ * Próxima coleta da fila (de qualquer organização). Devolve só identificadores;
+ * o coletor lê e grava os dados depois, dentro de `comOrganizacao`.
+ */
+export async function reivindicarColeta(): Promise<{ coletaId: string; organizacaoId: string; conectorId: string; operadorId: string; tentativa: number } | null> {
+  const linhas = await base().$queryRaw<{ coleta_id: string | null; organizacao_id: string; conector_id: string; operador_id: string; tentativa: number }[]>`
+    SELECT coleta_id, organizacao_id, conector_id, operador_id, tentativa FROM coleta_reivindicar()`;
+  const l = linhas[0];
+  if (!l?.coleta_id) return null;
+  return { coletaId: l.coleta_id, organizacaoId: l.organizacao_id, conectorId: l.conector_id, operadorId: l.operador_id, tentativa: l.tentativa };
+}
+
+/** Retenção da timeline em todas as organizações (agendada pelo coletor). */
+export async function aplicarRetencaoGeral(): Promise<number> {
+  const [linha] = await base().$queryRaw<{ apagados: bigint }[]>`SELECT evento_aplicar_retencao_todas() AS apagados`;
+  return Number(linha?.apagados ?? 0n);
 }
 
 /**

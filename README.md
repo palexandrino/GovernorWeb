@@ -33,16 +33,17 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **Fase 0 (fundação de segurança)** está pronta: autenticação com MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure. Os conectores e as telas de identidade chegam na **Fase 1a**.
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)** traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure).
 
 ## ✨ Destaques
 
 | Recurso | O que entrega |
 | --- | --- |
 | 👁️ **Somente leitura por desenho** | Permissões só de leitura em cada tenant e um cliente HTTP único com allowlist fechada de host, método, caminho e cabeçalhos. Um teste tenta escrever por cada conector e exige que falhe. |
-| 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID, Google Workspace, AD e Azure DevOps, com contas, grupos, roles, RBAC herdado, MFA, licenças e devices. *(Fase 1a/1b)* |
-| 🕓 **Timeline de atividade** | Sign-ins, auditoria de diretório, Azure Activity, Unified Audit Log do M365 e Reports API do Google numa linha do tempo por pessoa, com retenção própria. *(Fase 1a)* |
-| 🧹 **Contas órfãs** | Pessoa desligada ou inativa com conta ainda ativa em qualquer sistema. *(Fase 1a)* |
+| 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID e Google Workspace (por matrícula ou e-mail, com vínculo manual), com contas, grupos, roles ativas e elegíveis no PIM, MFA e licenças. AD, Azure DevOps e devices na Fase 1b. |
+| 🕓 **Timeline de atividade** | Logins e auditoria do Entra e atividade de login e do console do Google numa linha do tempo por pessoa, normalizada em OCSF, com filtros, exportação CSV/JSON e retenção própria. |
+| 🛡️ **Postura de identidade** | 12 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conflito de unificação, licença em conta desabilitada. |
+| 🧹 **Contas órfãs** | Pessoa desabilitada (ou removida) numa fonte e ainda ativa em outra. Crítica quando a conta que sobrou é privilegiada. |
 | 🏢 **Multi-tenant de verdade** | Organização → tenants e domínios → subscriptions, numa visão só, com isolamento por Row-Level Security no banco. |
 | 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
 | 🧾 **Trilha de auditoria íntegra** | Log append-only com hash encadeado calculado pelo banco. Com a timeline, passa a registrar também quem consultou a atividade de quem (LGPD). |
@@ -51,7 +52,39 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 
 ## 🖥 Telas
 
-Telas da Fase 0, com dados fictícios de demonstração (organizações, pessoa e chave TOTP inventadas). O painel mostra zero porque os conectores chegam na Fase 1a.
+Telas com dados fictícios de demonstração (Empresa Demo, pessoas e tenants inventados; script em `scripts/demo-seed.ts`).
+
+### Visão geral
+Pessoas, contas, contas privilegiadas e constatações abertas, o que pede atenção primeiro e a situação de cada fonte.
+
+<img src="docs/screenshots/07-visao-geral.png" alt="Visão geral com indicadores, constatações críticas e situação das fontes" width="100%">
+
+### Pessoa 360
+Todas as contas da pessoa em cada fonte, com situação e MFA, roles ativas e elegíveis, licenças, grupos e a timeline de atividade com filtros e exportação. A consulta à timeline fica registrada na auditoria.
+
+<img src="docs/screenshots/09-pessoa-360.png" alt="Pessoa 360 com contas no Entra e no Google, roles, licenças, grupos e timeline" width="100%">
+
+### Postura de identidade
+Constatações agrupadas por regra, com a referência de mercado e a recomendação. Somem sozinhas quando o problema é corrigido na fonte e ficam no histórico como resolvidas.
+
+<img src="docs/screenshots/10-postura.png" alt="Postura de identidade com admin sem MFA, conta órfã, contas inativas e role permanente" width="100%">
+
+<details>
+<summary><b>Pessoas, conectores e configurações</b></summary>
+
+**Pessoas**, com filtro por situação e por role privilegiada:
+
+<img src="docs/screenshots/08-pessoas.png" alt="Lista de pessoas com fontes, MFA, último login e constatações" width="100%">
+
+**Conectores**, com consentimento do administrador, coleta sob demanda e histórico com avisos (ex.: PIM sem licença):
+
+<img src="docs/screenshots/11-conectores.png" alt="Conectores Microsoft e Google com coletas recentes" width="100%">
+
+**Configurações de privacidade** (retenção e quem pode ver a timeline):
+
+<img src="docs/screenshots/12-configuracoes.png" alt="Retenção da timeline e permissão de acesso por leitor" width="100%">
+
+</details>
 
 ### Login corporativo
 Entra ID ou Google Workspace; o segundo fator é pedido em seguida. As mensagens de erro são genéricas e não revelam se a conta existe.
@@ -64,13 +97,11 @@ TOTP obrigatório para todo operador, com QR Code e chave manual. O segredo é c
 <img src="docs/screenshots/03-mfa-ativacao.png" alt="Ativação do segundo fator com QR Code" width="100%">
 
 <details>
-<summary><b>Escolha da organização e painel</b></summary>
+<summary><b>Escolha da organização</b></summary>
 
 O operador só vê as organizações das quais é membro, com o papel em cada uma. A escolha é validada no servidor.
 
 <img src="docs/screenshots/05-escolha-organizacao.png" alt="Escolha da organização com papel Admin ou Leitor" width="100%">
-
-<img src="docs/screenshots/06-painel-visao-geral.png" alt="Painel com conectores, pessoas e contas" width="100%">
 
 </details>
 
@@ -107,8 +138,8 @@ Em vez de um print por trimestre, o controle "administradores com MFA" é medido
 
 | Perfil | Uso típico |
 | --- | --- |
-| **ADMIN** | Área de SI ou de identidade: conecta tenants, gerencia membros da organização e consulta a trilha de auditoria. |
-| **LEITOR** | Auditoria, gestão ou SOC: consulta pessoas, acessos, timeline e achados, sem alterar configuração. |
+| **ADMIN** | Área de SI ou de identidade: conecta tenants, pede coletas, corrige vínculos de pessoa, define a retenção e concede acesso à timeline. |
+| **LEITOR** | Auditoria, gestão ou SOC: consulta pessoas, acessos e postura, sem alterar configuração. A timeline (dado pessoal) só com acesso concedido por um ADMIN. |
 
 Os dois perfis existem por organização. Um operador pode ser ADMIN numa organização e LEITOR em outra, e não enxerga as organizações das quais não é membro.
 
@@ -145,9 +176,9 @@ flowchart LR
 ```
 
 1. **Consentimento:** cada tenant aprova um app coletor com permissões só de leitura. As permissões, o motivo de cada uma e como revogar ficam em [docs/permissions.md](docs/permissions.md).
-2. **Coleta:** os coletores leem inventário e logs de forma incremental, por cursor, e normalizam os eventos num esquema comum baseado em OCSF.
-3. **Pessoa unificada:** cada conta e cada evento são ligados a uma pessoa, por e-mail, UPN, employeeId ou vínculo manual.
-4. **Postura e detecção:** regras declarativas apontam o que está fora do esperado (admin sem MFA, conta órfã, convidado antigo, app com permissão alta).
+2. **Coleta:** um ADMIN pede a coleta; o processo coletor (separado da web) pega da fila, lê inventário e logs desde a última coleta e normaliza os eventos num esquema comum baseado em OCSF.
+3. **Pessoa unificada:** cada conta e cada evento são ligados a uma pessoa, por e-mail, UPN, employeeId ou vínculo manual. Se matrícula e e-mail apontarem para pessoas diferentes, a conta não é vinculada e vira constatação.
+4. **Postura e detecção:** regras apontam o que está fora do esperado (admin sem MFA, conta órfã, convidado antigo, autenticação legada) e são recalculadas a cada coleta.
 5. **Saída:** o painel mostra; integrações levam eventos e achados ao SIEM, a tickets e, na Fase 2, ao GRCWeb. Ninguém age no tenant pelo GovernorWeb.
 
 A visão completa (módulos, modelo de acesso por plataforma, pipeline de logs, requisitos não funcionais e riscos) está em **[docs/arquitetura.md](docs/arquitetura.md)**.
@@ -158,7 +189,8 @@ O GovernorWeb concentra o mapa de acessos e a atividade de organizações inteir
 
 | Camada | Controles |
 | --- | --- |
-| **Tenants monitorados** | Permissões só de leitura; cliente HTTP único com allowlist de host, método, caminho e cabeçalhos; corpos de consulta validados por esquema estrito e re-serializados; sem redirecionamento; teste de escrita bloqueada por conector |
+| **Tenants monitorados** | Permissões só de leitura; cliente HTTP único com allowlist de host, método, caminho e cabeçalhos; corpos de consulta validados por esquema estrito e re-serializados; sem redirecionamento; teste de escrita bloqueada por conector; token por certificado (Microsoft) e delegação só `.readonly` (Google), sem SDK com cliente HTTP próprio |
+| **Timeline (LGPD)** | Leitura restrita por RLS a ADMIN ou leitor autorizado; consultas e exportações registradas na auditoria; retenção configurável aplicada a cada coleta e de hora em hora pelo coletor; exportação protegida contra injeção de fórmula |
 | **Autenticação** | OIDC com Entra ID (sem convidados B2B) ou Google (domínio restrito); TOTP obrigatório, com segredo cifrado, bloqueio de replay e limites de tentativa |
 | **Sessão** | JWT cifrado (JWE) em cookie `__Secure-`; inatividade de 2 h e limite absoluto de 12 h; revogação de todas as sessões no logout; papel e vínculo revalidados no banco |
 | **Isolamento** | Row-Level Security com FORCE; a aplicação usa uma role que não é dona das tabelas e não tem BYPASSRLS; contexto de organização por transação; testes negativos de vazamento |
@@ -181,7 +213,8 @@ Mais detalhes:
 | Web | Next.js 16 (App Router), React 19, TypeScript estrito, Tailwind 4 |
 | Autenticação | NextAuth (Entra ID e Google), TOTP com otplib |
 | Validação | Zod |
-| Banco | PostgreSQL 16, Prisma 7 com adapter `pg`, RLS |
+| Banco | PostgreSQL 16, Prisma 7 com adapter `pg`, RLS, timeline particionada por mês |
+| Coleta | Processo separado (`npm run coletor`), fila em tabela com `SKIP LOCKED`, eventos em OCSF |
 | Testes | Vitest (unitários e contra PostgreSQL real) |
 | Infraestrutura | Docker, Bicep (Azure Container Apps ou App Service, PostgreSQL Flexible Server, Key Vault, NAT Gateway) |
 | CI | GitHub Actions |
@@ -191,16 +224,20 @@ Mais detalhes:
 
 ```text
 src/
-  app/                  telas (login, MFA, escolha de organização, painel) e rotas de API
+  app/                  telas (login, MFA, painel, pessoas, postura, conectores) e rotas de API
+  coletor/              processo coletor (lê a fila e executa as coletas)
   components/           componentes visuais
   lib/
     auth.ts             NextAuth, sessão, MFA e eventos de segurança
-    coleta/             cliente HTTP somente leitura e política de allowlist
+    coleta/             cliente HTTP somente leitura, allowlist e conectores Microsoft e Google
+    identidade/         gravação do snapshot e unificação de pessoas
+    postura/            regras de postura de identidade
     db/                 Prisma com contexto de organização (RLS)
     cripto.ts, log.ts   cifragem e logger com redação
   proxy.ts              CSP com nonce e cabeçalhos de segurança
 prisma/                 schema e migrações (SQL revisado à mão: RLS, triggers, funções)
 scripts/bootstrap.ts    primeira organização e primeiro ADMIN
+scripts/demo-seed.ts    dados fictícios de demonstração (prints)
 infra/
   db/                   roles do banco, migração e bootstrap em container
   azure/                Bicep (Container Apps, Web App, base comum) e scripts de implantação
@@ -215,6 +252,7 @@ Pré-requisitos: Node.js 22.12+, Docker e um app registration no Entra ID (ou cl
 
 ```bash
 cp .env.example .env                 # preencha os valores
+cp coletor.env.example .env.coletor # chaves dos tenants (só o coletor lê)
 docker compose up -d db              # PostgreSQL 16 em 127.0.0.1:5432
 
 # Roles do banco (uma vez; pode repetir para trocar senhas)
@@ -224,7 +262,10 @@ docker compose exec -T db psql -U postgres -d governorweb \
 npm ci
 npm run prisma:deploy                # aplica as migrações com a role dona
 npm run dev                          # http://localhost:3000
+npm run coletor                      # em outro terminal: executa as coletas da fila
 ```
+
+Para conectar um tenant Microsoft de laboratório: crie um app registration **multi-tenant** com certificado (sem client secret), adicione as permissões de aplicação de [docs/permissions.md](docs/permissions.md), preencha `GW_MS_*` no `.env.coletor` (o client ID também no `.env`, para o link de consentimento), cadastre o tenant em **Conectores** e abra o link de consentimento. Para o Google, crie a service account, autorize os escopos `.readonly` na delegação em todo o domínio e preencha `GW_GOOGLE_*`.
 
 Na primeira instalação, entre no painel uma vez, configure o TOTP e rode o bootstrap. O privilégio é dado pelo id estável do operador, nunca pelo e-mail:
 
@@ -244,9 +285,12 @@ npm run bootstrap -- --organizacao "Minha Empresa" --operador <id>
 | `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_TENANT_ID` | Login dos operadores com Entra ID (GUID do tenant, não `common`) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_ALLOWED_DOMAIN` | Login com Google (opcional, domínio obrigatório) |
 | `TOTP_ENCRYPTION_KEY` | Chave AES-256 dos segredos TOTP (`openssl rand -hex 32`) |
+| `GW_MS_CLIENT_ID`, `GW_MS_CERT_PEM`, `GW_MS_KEY_PEM` | `.env.coletor`: app multi-tenant do coletor Microsoft, certificado e chave privada (sem client secret). O client ID, público, também vai no `.env` da web |
+| `GW_GOOGLE_SA_EMAIL`, `GW_GOOGLE_SA_KEY_PEM` | `.env.coletor`: service account do coletor Google (delegação em todo o domínio, só `.readonly`) |
+| `GW_COLETOR_INTERVALO_MS`, `GW_RETENCAO_INTERVALO_MS` | `.env.coletor`: intervalo de procura na fila (padrão 15 s) e da retenção em todas as organizações (padrão 1 h) |
 | `POSTGRES_SUPERUSER_PASSWORD` | Só para o PostgreSQL do docker-compose local |
 
-O modelo comentado está em [.env.example](.env.example).
+Os modelos comentados estão em [.env.example](.env.example) (web) e [coletor.env.example](coletor.env.example) (coletor). As chaves dos tenants ficam só no arquivo do coletor: a aplicação web nunca as recebe.
 
 </details>
 
@@ -254,8 +298,8 @@ O modelo comentado está em [.env.example](.env.example).
 
 ```bash
 npm run lint && npm run typecheck
-npm test                             # unitários (allowlist, escrita bloqueada, cifragem, logs)
-npm run test:db                      # RLS e auditoria contra PostgreSQL real
+npm test                             # unitários (allowlist, escrita bloqueada, conectores, token, unificação, postura)
+npm run test:db                      # RLS, auditoria, coleta de ponta a ponta, timeline e fila contra PostgreSQL real
 ```
 
 ## ☁ Implantação no Azure
@@ -275,6 +319,9 @@ infra/azure/bootstrap.sh <resource-group> --listar
 
 O script implanta em três etapas: **base e segredos**, **migração** (em container privado; o script espera o fim, exige sucesso e apaga o container) e **aplicação**. Os segredos entram por variáveis de ambiente e vão direto para o Key Vault. Passo a passo em **[docs/implantacao-azure.md](docs/implantacao-azure.md)**.
 
+> [!IMPORTANT]
+> Na v0.1, o **coletor** roda localmente ou pelo docker-compose (`docker compose --profile coletor up -d coletor`). A implantação dele no Azure, com controle de saída de rede, entra na Fase 1b (ver E3 em [docs/security-exceptions.md](docs/security-exceptions.md)).
+
 ## 🗺 Roadmap
 
 Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de segurança e da comparação com ferramentas de mercado de ISPM, IGA, ITDR e CSPM. Sugestões e contribuições são bem-vindas pelas [issues](https://github.com/palexandrino/GovernorWeb/issues).
@@ -288,15 +335,18 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [x] Implantação no Azure (Container Apps ou Web App) com rede privada, Key Vault e migração bloqueante.
 - [x] Revisão independente de segurança do código e da infraestrutura.
 
-### 🧑‍💼 Fase 1a — Identidade e atividade (v0.1)
-- [ ] **Conectores e onboarding:** tenants Microsoft e domínios Google, assistente de consentimento e teste de permissões antes da primeira coleta.
-- [ ] **Identity 360:** pessoa unificada, contas, grupos, roles do Entra (ativas e elegíveis no PIM), Azure RBAC herdado, roles do Google, MFA e licenças.
-- [ ] **Timeline de atividade** por pessoa, com filtros, busca e exportação CSV/JSON.
-- [ ] **Postura de identidade:** admin sem MFA resistente a phishing, excesso de Global Admins, contas inativas, convidados antigos, autenticação legada, lacunas de Conditional Access.
-- [ ] **Contas órfãs** entre sistemas.
-- [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
+### ✅ Fase 1a — Identidade e atividade (v0.1, entregue)
+- [x] **Conectores e onboarding:** tenants Microsoft (certificado, sem client secret) e domínios Google (delegação só `.readonly`), link de consentimento, coleta sob demanda e histórico com avisos.
+- [x] **Identity 360:** pessoa unificada por matrícula ou e-mail, com vínculo manual; contas, grupos, roles do Entra (ativas e elegíveis no PIM), roles do Google, MFA e licenças.
+- [x] **Timeline de atividade** por pessoa (OCSF), com filtros, exportação CSV/JSON, retenção configurável e acesso restrito e auditado.
+- [x] **Postura de identidade:** admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM, autenticação legada, contas e convidados inativos, licença em conta desabilitada.
+- [x] **Contas órfãs** entre sistemas.
+- [x] Coletor em processo separado, com fila no próprio PostgreSQL.
 
 ### 🖥 Fase 1b — Mais fontes (v0.2)
+- [ ] **Coletor no Azure** (Container Apps Job) com controle de saída de rede e workload identity federation para o Google.
+- [ ] **Teste de permissões** antes da primeira coleta e coleta agendada.
+- [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
 - [ ] **Certificados e segredos:** só metadados, com alerta de vencimento.
 - [ ] **Devices da pessoa:** AD, Entra, Intune (opcional) e Google, sem MDM.
@@ -310,7 +360,8 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [ ] **Integrações de saída:** Microsoft Sentinel, syslog/CEF, webhook e tickets (Azure DevOps ou Jira).
 
 ### ☁ Fase 1d — Postura de nuvem e SaaS (v0.4)
-- [ ] **CSPM Azure** via Resource Graph, com custo e forecast.
+- [ ] **CSPM Azure** via Resource Graph, com custo e forecast, e Azure RBAC herdado por pessoa.
+- [ ] **Lacunas de Conditional Access** (exclusões, políticas em modo relatório, sem exigência de MFA).
 - [ ] **Postura M365 e Google Workspace** com baselines CISA SCuBA e testes do Maester.
 - [ ] Módulo PowerShell opcional para Exchange e Teams.
 

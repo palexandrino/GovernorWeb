@@ -42,6 +42,7 @@ next-env.d.ts
 
 # GovernorWeb: segredos e artefatos locais nunca vão para o repositório
 !.env.example
+!coletor.env.example
 *.key
 *.pfx
 *.p12

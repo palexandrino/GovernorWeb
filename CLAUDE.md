@@ -70,8 +70,8 @@ Lint e `tsc`, testes, CodeQL, Semgrep (regras OWASP), gitleaks (também no pre-c
 | Camada | Escolha |
 | --- | --- |
 | Web | Next.js (App Router), TypeScript, Tailwind, NextAuth v4 (OIDC Entra ID ou Google) com TOTP obrigatório para todos os operadores, Zod |
-| Coletores | Node.js/TypeScript, processo separado da web; `@microsoft/microsoft-graph-client`, `@azure/identity`, `@azure/arm-resourcegraph`, `googleapis` |
-| Fila e agendamento | pg-boss sobre o próprio PostgreSQL (sem Redis) |
+| Coletores | Node.js/TypeScript, processo separado da web (`npm run coletor`); clientes enxutos de token, Graph e Admin SDK sobre o `fetchSomenteLeitura` (sem SDKs, que trazem cliente HTTP próprio; decisão em docs/security-exceptions.md) |
+| Fila e agendamento | Tabela `coleta` com `FOR UPDATE SKIP LOCKED` e RLS (sem pg-boss, que exigiria `CREATE` para a role da aplicação) |
 | Banco | PostgreSQL 16, Prisma, RLS, partição mensal da tabela de eventos, índices BRIN por tempo |
 | Regras | Declarativas (postura: baselines CISA SCuBA e testes do Maester; detecção: estilo Sigma sobre a timeline) |
 | M365 avançado | Container PowerShell opcional (Exchange e Teams), desligado por padrão |

@@ -1,37 +1,104 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
+import { Cartao, Selo, SeloSeveridade, Vazio, dataHora, ROTULO_CONECTOR } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Visão geral · GovernorWeb" };
 
+const ORDEM = ["CRITICA", "ALTA", "MEDIA", "BAIXA"] as const;
+
 export default async function VisaoGeral() {
   const sessao = await exigirSessao();
-  const [conectores, pessoas, contas] = await comOrganizacao(sessao, (tx) =>
-    Promise.all([tx.conector.count(), tx.pessoa.count(), tx.conta.count()]),
-  );
+  const dados = await comOrganizacao(sessao, async (tx) => {
+    const [pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais] = await Promise.all([
+      tx.pessoa.count({ where: { situacao: { not: "DESCONHECIDA" } } }),
+      tx.conta.count({ where: { removidaEm: null } }),
+      tx.conta.count({ where: { removidaEm: null, habilitada: true, papeis: { some: { privilegiado: true, atribuicao: "ATIVA" } } } }),
+      tx.constatacao.count({ where: { resolvidaEm: null, regra: "ADMIN_SEM_MFA" } }),
+      tx.conector.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true, nome: true, tipo: true, estado: true, ultimaColetaEm: true, ultimoErro: true } }),
+      tx.constatacao.groupBy({ by: ["severidade"], where: { resolvidaEm: null }, _count: true }),
+      // Críticas primeiro: a ordem alfabética do banco poria "ALTA" antes de "CRITICA".
+      Promise.all(
+        (["CRITICA", "ALTA"] as const).map((severidade) =>
+          tx.constatacao.findMany({
+            where: { resolvidaEm: null, severidade },
+            orderBy: { primeiraVezEm: "asc" },
+            take: 6,
+            select: { id: true, titulo: true, severidade: true, pessoaId: true },
+          }),
+        ),
+      ).then((listas) => listas.flat().slice(0, 6)),
+    ]);
+    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais };
+  });
 
+  const contagem = new Map(dados.porSeveridade.map((g) => [g.severidade, g._count]));
+  const totalAbertas = [...contagem.values()].reduce((a, b) => a + b, 0);
   const cartoes = [
-    { titulo: "Conectores", valor: conectores, nota: "Tenants e domínios ligados" },
-    { titulo: "Pessoas", valor: pessoas, nota: "Identidades unificadas" },
-    { titulo: "Contas", valor: contas, nota: "Contas em todas as fontes" },
+    { titulo: "Pessoas", valor: dados.pessoas, nota: "Identidades unificadas entre as fontes", href: "/pessoas" },
+    { titulo: "Contas", valor: dados.contas, nota: `${dados.conectores.length} ${dados.conectores.length === 1 ? "fonte conectada" : "fontes conectadas"}`, href: "/conectores" },
+    { titulo: "Contas privilegiadas", valor: dados.privilegiadas, nota: dados.semMfaAdmins ? `${dados.semMfaAdmins} sem MFA` : "Todas com MFA registrado", href: "/postura" },
+    { titulo: "Constatações abertas", valor: totalAbertas, nota: `${contagem.get("CRITICA") ?? 0} críticas · ${contagem.get("ALTA") ?? 0} altas`, href: "/postura" },
   ];
 
   return (
     <main className="mx-auto max-w-6xl space-y-8 px-6 py-10">
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cartoes.map((c) => (
-          <div key={c.titulo} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+          <Link key={c.titulo} href={c.href} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 transition-colors hover:border-slate-600">
             <p className="text-xs font-semibold uppercase tracking-wider text-marca-400">{c.titulo}</p>
             <p className="mt-2 text-4xl font-bold text-white">{c.valor}</p>
             <p className="mt-1 text-sm text-slate-400">{c.nota}</p>
-          </div>
+          </Link>
         ))}
       </div>
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-        <h2 className="text-lg font-semibold text-white">Fundação pronta</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Os conectores chegam na Fase 1a. Toda coleta é somente leitura e passa pela allowlist do cliente HTTP.
-        </p>
+
+      <div className="grid gap-6 lg:grid-cols-5">
+        <Cartao titulo="O que pede atenção" className="lg:col-span-3" acao={<Link href="/postura" className="text-xs text-marca-400 hover:underline">Ver postura →</Link>}>
+          {dados.principais.length === 0 ? (
+            <Vazio>Nenhuma constatação crítica ou alta em aberto.</Vazio>
+          ) : (
+            <ul className="divide-y divide-slate-800">
+              {dados.principais.map((k) => (
+                <li key={k.id} className="flex items-center justify-between gap-3 py-2.5">
+                  {k.pessoaId ? (
+                    <Link href={`/pessoas/${k.pessoaId}`} className="text-sm text-slate-200 hover:underline">{k.titulo}</Link>
+                  ) : (
+                    <span className="text-sm text-slate-200">{k.titulo}</span>
+                  )}
+                  <SeloSeveridade valor={k.severidade} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {ORDEM.map((s) => (
+              <span key={s} className="flex items-center gap-1.5 text-xs text-slate-400">
+                <SeloSeveridade valor={s} /> {contagem.get(s) ?? 0}
+              </span>
+            ))}
+          </div>
+        </Cartao>
+
+        <Cartao titulo="Fontes" className="lg:col-span-2" acao={<Link href="/conectores" className="text-xs text-marca-400 hover:underline">Gerenciar →</Link>}>
+          {dados.conectores.length === 0 ? (
+            <Vazio>Nenhuma fonte conectada ainda.</Vazio>
+          ) : (
+            <ul className="space-y-3">
+              {dados.conectores.map((c) => (
+                <li key={c.id} className="rounded-lg border border-slate-800 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-white">{c.nome}</p>
+                    <Selo classe={c.estado === "ATIVO" ? "border-emerald-800/70 bg-emerald-950/60 text-emerald-300" : c.estado === "ERRO" ? "border-red-800/70 bg-red-950/60 text-red-300" : undefined}>{c.estado}</Selo>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{ROTULO_CONECTOR[c.tipo] ?? c.tipo} · última coleta {dataHora(c.ultimaColetaEm)}</p>
+                  {c.ultimoErro ? <p className="mt-1 text-xs text-red-300">{c.ultimoErro}</p> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Cartao>
       </div>
     </main>
   );

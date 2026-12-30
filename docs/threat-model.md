@@ -21,7 +21,7 @@ Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atu
 5. GovernorWeb → destinos de saída (SIEM, webhook, ticket)
 6. Operador do deploy → Azure (Resource Manager, Key Vault, tarefas de banco)
 
-## Análise STRIDE (Fase 0)
+## Análise STRIDE (Fases 0 e 1a)
 
 | # | Fronteira | Ameaça | Categoria | Mitigação | Estado |
 | --- | --- | --- | --- | --- | --- |
@@ -45,4 +45,13 @@ Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atu
 | T19 | 1 | Painel exposto para a internet inteira | Spoofing | Restrição de IP obrigatória (Container Apps e App Service); o script e o template recusam faixa `/0`; SCM do App Service segue as mesmas regras e sem publicação básica | Fase 0 |
 | T20 | 6 | Senha de role em texto aparece em log do PostgreSQL ou na linha de comando | Information disclosure | Servidor recebe só verificador SCRAM-SHA-256; senhas passam por variável de ambiente; TLS verificado (`verify-full`, `sslaccept=strict`) | Fase 0 |
 | T21 | 2 | Versão nova sobe contra esquema antigo ou migração falha em silêncio | Tampering | Deploy em três etapas; a aplicação só é atualizada depois de a migração terminar com código 0 | Fase 0 |
+| T22 | 2 | LEITOR consulta a atividade das pessoas sem autorização (LGPD) | Information disclosure | Política de RLS de leitura da timeline exige ADMIN ou `acesso_timeline`; só ADMIN concede (RLS de `membro`); cada consulta e exportação vai para a auditoria encadeada | Fase 1a |
+| T23 | 3 | Resposta maliciosa ou gigante da fonte (paginação infinita, texto com controle, IP inválido) | Tampering / DoS | Limite de páginas por recurso; `nextLink` precisa continuar no mesmo host (e a allowlist confere de novo); textos cortados e sem caractere de controle; IP validado; colunas com CHECK de tamanho | Fase 1a |
+| T24 | 3 | Mensagem de erro do provedor vaza para a tela ou para o banco | Information disclosure | Só mensagens produzidas pelo GovernorWeb são gravadas na coleta; resposta crua do provedor nunca é repassada | Fase 1a |
+| T25 | 2 | Coleta de uma organização grava dados em outra | Tampering | A fila devolve só identificadores; gravação dentro de `comOrganizacao`; chaves estrangeiras compostas `(organizacao_id, id)`; teste de escrita cruzada | Fase 1a |
+| T26 | 1 | Exportação da timeline abre fórmula maliciosa na planilha de quem baixou | Tampering | Células que começam com `=`, `+`, `-`, `@`, tab ou CR (inclusive depois de espaços e nas formas de largura cheia) viram texto; `nosniff` e `attachment` | Fase 1a |
+| T27 | 2 | Contas de pessoas diferentes unificadas pela mesma matrícula, misturando timelines (LGPD) | Information disclosure | Matrícula e e-mail precisam concordar; conflito suspende o vínculo automático e vira constatação para vínculo manual | Fase 1a |
+| T28 | 3 | Coleta que voltou para a fila roda em dois processos e um grava por cima do outro | Tampering | Lock por conector na gravação; encerramento só grava se a tentativa ainda for a vigente | Fase 1a |
+| T29 | 2 | Site externo dispara a exportação da timeline com o cookie da vítima | Spoofing / Repudiation | Exportação exige `Sec-Fetch-Site: same-origin` | Fase 1a |
+| T30 | 2 | Processo web comprometido lê as chaves dos tenants | Information disclosure | Chaves só no `.env.coletor` (e no segredo do container do coletor); a web recebe apenas o client ID público | Fase 1a |
 | T16 | 2 | Membro LEITOR se promove ou lê o segredo MFA de outro | Elevation / Information disclosure | Escrita em `membro` exige ADMIN pela própria RLS; MFA em tabela visível só ao dono | Fase 0 |

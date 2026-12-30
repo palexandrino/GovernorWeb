@@ -1,6 +1,27 @@
 # Ambiente local de desenvolvimento.
 # Uso: cp .env.example .env && docker compose up -d db
+#      cp coletor.env.example .env.coletor
+#      docker compose --profile coletor up -d coletor   (processo coletor em container)
 services:
+  coletor:
+    profiles: ["coletor"]
+    build:
+      context: .
+      target: coletor
+    # Só o arquivo do coletor: os segredos da web (NextAuth, TOTP) não entram aqui.
+    env_file: .env.coletor
+    environment:
+      # Dentro do compose, o banco é o serviço "db", não o localhost.
+      DATABASE_URL: ${DATABASE_URL_COMPOSE:-postgresql://governorweb_app:TROQUE@db:5432/governorweb}
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
   db:
     image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment:
