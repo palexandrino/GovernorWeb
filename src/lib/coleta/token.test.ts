@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { constants, createVerify, generateKeyPairSync } from "node:crypto";
-import { obterTokenGraph } from "./microsoft/token";
+import { ESCOPO_DEVOPS, obterTokenGraph } from "./microsoft/token";
 import { obterTokenGoogle, ESCOPOS_GOOGLE } from "./google/token";
 import { criarFetchSomenteLeitura } from "./http-somente-leitura";
 import { criarFetchFalso, rotasGoogle, rotasMicrosoft, TENANT } from "@/test/graph-falso";
@@ -19,6 +19,14 @@ function decodificar(jwt: string) {
 }
 
 describe("token por certificado (Microsoft)", () => {
+  it("Azure DevOps usa o mesmo app e certificado, pedindo só o recurso do DevOps", async () => {
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasMicrosoft);
+    await obterTokenGraph(TENANT, { clientId: CLIENTE, chavePrivada: privateKey, x5tS256: "impressao" }, criarFetchSomenteLeitura(fetchFalso), ESCOPO_DEVOPS);
+    const form = new URLSearchParams(chamadas[0]?.corpo);
+    expect(form.get("scope")).toBe("499b84ac-1321-427f-aa17-267ca6975798/.default");
+    expect(form.get("client_secret")).toBeNull();
+  });
+
   it("envia client assertion PS256 sem client secret e só ao endpoint do tenant", async () => {
     const { fetchFalso, chamadas } = criarFetchFalso(rotasMicrosoft);
     const token = await obterTokenGraph(TENANT, { clientId: CLIENTE, chavePrivada: privateKey, x5tS256: "impressao" }, criarFetchSomenteLeitura(fetchFalso));

@@ -44,9 +44,21 @@ A delegação usa um administrador do domínio informado no conector (`sub` do t
 
 ## Azure DevOps
 
+O conector usa **o mesmo app multi-tenant** do conector Microsoft, com o mesmo certificado, pedindo um token para o recurso do Azure DevOps (`499b84ac-1321-427f-aa17-267ca6975798/.default`). Não há PAT pessoal nem permissão nova no Graph. O acesso é dado **dentro da organização do DevOps**, ao service principal do app:
+
 | Acesso | Para quê | Módulo | Como revogar |
 | --- | --- | --- | --- |
-| _(entra na Fase 1b)_ | | | Organization settings > Users: remover o service principal |
+| Service principal do app adicionado em *Organization settings > Users*, nível **Stakeholder** | Existir na organização (pré-requisito para qualquer chamada) | M1 | Organization settings > Users: remover o service principal |
+| Leitura de usuários e licenças (`GET vsaex.dev.azure.com/{org}/_apis/userentitlements`) | Usuários, nível de acesso, situação da licença, data de criação e último acesso | M2, M4 | Idem |
+| Leitura do Graph do DevOps (`GET vssps.dev.azure.com/{org}/_apis/graph/groups` e `.../graph/Memberships/{grupo}`) | Grupos de segurança do próprio DevOps, membros diretos e quem é *Project Collection Administrator* ou *Project Administrator* | M2, M4 | Idem |
+
+Só GET passa pela allowlist nesses hosts, e o teste de escrita bloqueada cobre alterar licença, remover usuário, adicionar membro a grupo, criar grupo e criar ou revogar PAT.
+
+> **A confirmar no teste em laboratório (#33):** qual o menor privilégio com que o service principal consegue listar *todos* os usuários e grupos. Se o nível Stakeholder não bastar, a opção preferida é dar permissão de leitura na coleção (*View instance-level information*) antes de qualquer grupo administrativo. **Não** adicione o service principal a *Project Collection Administrators*.
+
+**Limitações conhecidas:** só membros diretos dos grupos do DevOps são lidos. Quem é admin da coleção por um grupo do Entra aninhado no *Project Collection Administrators* ainda não aparece como privilegiado. Até isso entrar, prefira usuários diretos nesse grupo. A ligação com a pessoa é feita pelo e-mail ou login; o vínculo pelo objectId do Entra (`originId`) está planejado (#43).
+
+Metadados de PATs (`tokenadmin`) ficaram de fora: a API exige administrador da coleção, o que contraria o menor privilégio. Se entrar no futuro, será opcional e desligado por padrão.
 
 ## AD on-premises
 

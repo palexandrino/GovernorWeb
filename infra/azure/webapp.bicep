@@ -101,6 +101,8 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
   params: {
     cofreNome: base.outputs.cofreNome
     postgresHost: base.outputs.postgresHost
+    // Web App: só a web. O coletor roda na variante Container Apps (containerapps.bicep).
+    webPrincipalId: identidade.properties.principalId
     senhaApp: senhaApp
     nextauthSecret: nextauthSecret
     totpChave: totpChave

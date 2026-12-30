@@ -142,6 +142,9 @@ const GLOBAL_ADMIN = "62e90394-69f5-4237-9190-012177145e10";
 const ativa = (c: ContaPostura) => c.habilitada === true && !c.removidaEm;
 const rotulo = (c: ContaPostura) => c.login ?? c.nomeExibicao ?? c.id;
 
+/** Fontes cuja desativação significa que a pessoa saiu (o AD local entra aqui com o coletor on-premises). */
+const FONTES_DE_IDENTIDADE = new Set(["MICROSOFT", "GOOGLE", "AD_ONPREM"]);
+
 export function avaliarPostura(contas: ContaPostura[], agora = new Date()): ConstatacaoCalculada[] {
   const saida: ConstatacaoCalculada[] = [];
   const add = (regra: keyof typeof REGRAS, chave: string, severidade: Severidade, c: ContaPostura | null, detalhes: ConstatacaoCalculada["detalhes"] = {}, conectorId?: string) => {
@@ -177,7 +180,8 @@ export function avaliarPostura(contas: ContaPostura[], agora = new Date()): Cons
     const referencia = c.ultimoLoginEm ?? c.criadaNaOrigemEm;
     const diasSemLogin = referencia ? Math.floor((agora.getTime() - referencia.getTime()) / DIA) : null;
     // Só avalia inatividade quando a fonte informa o último login (sem licença P1, o Entra não informa).
-    if (c.ultimoLoginEm !== null || c.conectorTipo === "GOOGLE") {
+    // Google e Azure DevOps sempre informam o último acesso: nulo ali é "nunca entrou" (licença parada).
+    if (c.ultimoLoginEm !== null || c.conectorTipo === "GOOGLE" || c.conectorTipo === "AZURE_DEVOPS") {
       if (diasSemLogin !== null && diasSemLogin > 90) {
         if (c.tipo === "CONVIDADO") add("CONVIDADO_ANTIGO", c.id, "MEDIA", c, { diasSemLogin, nuncaLogou: c.ultimoLoginEm === null });
         else if (c.tipo === "USUARIO") add("CONTA_INATIVA", c.id, privilegiadaAtiva(c) ? "ALTA" : "MEDIA", c, { diasSemLogin, nuncaLogou: c.ultimoLoginEm === null });
@@ -212,7 +216,9 @@ export function avaliarPostura(contas: ContaPostura[], agora = new Date()): Cons
     porPessoa.set(c.pessoaId, [...(porPessoa.get(c.pessoaId) ?? []), c]);
   }
   for (const lista of porPessoa.values()) {
-    const desativadas = lista.filter((c) => c.habilitada === false || c.removidaEm);
+    // Só fontes de identidade dizem que a pessoa saiu. Licença pendente, vencida ou remoção no
+    // Azure DevOps é rotina da ferramenta, não desligamento: não marca as outras contas como órfãs.
+    const desativadas = lista.filter((c) => FONTES_DE_IDENTIDADE.has(c.conectorTipo) && (c.habilitada === false || c.removidaEm));
     if (desativadas.length === 0) continue;
     for (const c of lista.filter(ativa)) {
       if (desativadas.some((d) => d.conectorId !== c.conectorId)) {

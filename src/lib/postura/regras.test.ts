@@ -14,6 +14,25 @@ const conta = (id: string, extra: Partial<ContaPostura> = {}): ContaPostura => (
 
 const regras = (contas: ContaPostura[]) => avaliarPostura(contas, AGORA).map((k) => `${k.regra}:${k.chave}:${k.severidade}`).sort();
 
+describe("Azure DevOps na postura", () => {
+  const dev = (id: string, extra: Partial<ContaPostura> = {}) => conta(id, { conectorId: "dv", conectorTipo: "AZURE_DEVOPS", mfaRegistrado: null, mfaResistentePhishing: null, ...extra });
+
+  it("licença pendente ou remoção no DevOps não torna órfã a conta ativa do Entra", () => {
+    const r = regras([conta("ana", { pessoaId: "p1" }), dev("ana-dv", { pessoaId: "p1", habilitada: false }), dev("bia-dv", { pessoaId: "p2", removidaEm: diasAtras(1) }), conta("bia", { pessoaId: "p2" })]);
+    expect(r.filter((x) => x.startsWith("CONTA_ORFA"))).toEqual([]);
+  });
+
+  it("desativado no Entra e ativo no DevOps como admin da coleção: órfã crítica", () => {
+    const pca = { papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", atribuicao: "ATIVA", privilegiado: true };
+    const r = regras([conta("diego", { pessoaId: "p3", habilitada: false }), dev("diego-dv", { pessoaId: "p3", papeis: [pca] })]);
+    expect(r).toContain("CONTA_ORFA:diego-dv:CRITICA");
+  });
+
+  it("licença do DevOps nunca usada há mais de 90 dias entra como inativa", () => {
+    expect(regras([dev("nunca", { ultimoLoginEm: null, criadaNaOrigemEm: diasAtras(120) })])).toContain("CONTA_INATIVA:nunca:MEDIA");
+  });
+});
+
 describe("postura de identidade", () => {
   it("admin sem MFA é crítico; com MFA fraco é alto; com FIDO2 não gera nada", () => {
     const r = regras([conta("a", { papeis: [admin], mfaRegistrado: false }), conta("b", { papeis: [admin], mfaResistentePhishing: false }), conta("c", { papeis: [admin] })]);

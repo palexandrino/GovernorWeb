@@ -1,11 +1,20 @@
-// GovernorWeb — segredos da aplicação no Key Vault
+// GovernorWeb — segredos no Key Vault e quem pode ler cada um
 //
 // O Key Vault não tem acesso público, então os segredos são gravados pelo plano de
 // controle do Azure (Resource Manager), que funciona mesmo com o cofre privado.
 // Os valores chegam como parâmetros seguros: não ficam no template nem no histórico do deploy.
+//
+// Acesso por segredo (ameaça T30): a identidade da web lê só os segredos da web e a do
+// coletor lê só os do coletor. As chaves dos tenants monitorados nunca chegam à web.
 
 param cofreNome string
 param postgresHost string
+
+@description('principalId da identidade gerenciada da web.')
+param webPrincipalId string
+
+@description('principalId da identidade gerenciada do coletor. Vazio = sem coletor neste deploy.')
+param coletorPrincipalId string = ''
 
 @secure()
 param senhaApp string
@@ -22,9 +31,42 @@ param entraTenantId string
 @secure()
 param entraClientSecret string
 
+// ─── Credenciais do coletor (opcionais: só as fontes que forem usadas) ────────
+
+@description('Application (client) ID do app multi-tenant de coleta. Vazio = sem conector Microsoft.')
+param msClientId string = ''
+
+@secure()
+@description('Certificado público (PEM) do app de coleta.')
+param msCertPem string = ''
+
+@secure()
+@description('Chave privada (PEM) do certificado do app de coleta.')
+param msKeyPem string = ''
+
+@description('E-mail da service account do Google. Vazio = sem conector Google.')
+param googleSaEmail string = ''
+
+@secure()
+@description('Chave privada (PEM) da service account do Google.')
+param googleSaKeyPem string = ''
+
+var comColetor = !empty(coletorPrincipalId)
+var comMicrosoft = comColetor && !empty(msClientId)
+var comGoogle = comColetor && !empty(googleSaEmail)
+
+// Credencial pela metade falha no deploy, não na primeira coleta (as variáveis são usadas nas
+// condições dos segredos abaixo, então o ARM sempre as avalia).
+var validacaoMicrosoft = comMicrosoft && (empty(msCertPem) || empty(msKeyPem))
+  ? fail('Com msClientId, informe também msCertPem e msKeyPem.')
+  : true
+var validacaoGoogle = comGoogle && empty(googleSaKeyPem) ? fail('Com googleSaEmail, informe também googleSaKeyPem.') : true
+
 resource cofre 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: cofreNome
 }
+
+// ─── Segredos da web ─────────────────────────────────────────────────────────
 
 resource databaseUrl 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: cofre
@@ -65,11 +107,97 @@ resource segredoEntraSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   properties: { value: entraClientSecret }
 }
 
-output nomes array = [
-  databaseUrl.name
-  segredoNextauth.name
-  segredoTotp.name
-  segredoEntraId.name
-  segredoEntraTenant.name
-  segredoEntraSecret.name
+// ─── Segredos do coletor ─────────────────────────────────────────────────────
+
+resource segredoMsClientId 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comMicrosoft && validacaoMicrosoft) {
+  parent: cofre
+  name: 'gw-ms-client-id'
+  properties: { value: msClientId }
+}
+
+resource segredoMsCert 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comMicrosoft && validacaoMicrosoft) {
+  parent: cofre
+  name: 'gw-ms-cert-pem'
+  properties: { value: msCertPem, contentType: 'application/x-pem-file' }
+}
+
+resource segredoMsKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comMicrosoft && validacaoMicrosoft) {
+  parent: cofre
+  name: 'gw-ms-key-pem'
+  properties: { value: msKeyPem, contentType: 'application/x-pem-file' }
+}
+
+resource segredoGoogleEmail 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comGoogle && validacaoGoogle) {
+  parent: cofre
+  name: 'gw-google-sa-email'
+  properties: { value: googleSaEmail }
+}
+
+resource segredoGoogleKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comGoogle && validacaoGoogle) {
+  parent: cofre
+  name: 'gw-google-sa-key-pem'
+  properties: { value: googleSaKeyPem, contentType: 'application/x-pem-file' }
+}
+
+// ─── Quem lê o quê (Key Vault Secrets User no escopo de cada segredo) ─────────
+
+var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+
+var segredosWeb = [
+  'database-url'
+  'nextauth-secret'
+  'totp-encryption-key'
+  'entra-client-id'
+  'entra-tenant-id'
+  'entra-client-secret'
 ]
+
+// O coletor usa a mesma role de banco da web (governorweb_app, com RLS), e nada do login do painel.
+var segredosColetor = concat(
+  comColetor ? ['database-url'] : [],
+  comMicrosoft ? ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'] : [],
+  comGoogle ? ['gw-google-sa-email', 'gw-google-sa-key-pem'] : []
+)
+
+resource refWeb 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = [
+  for nome in segredosWeb: {
+    parent: cofre
+    name: nome
+  }
+]
+
+resource acessoWeb 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for (nome, i) in segredosWeb: {
+    name: guid(cofre.id, nome, webPrincipalId, roleKeyVaultSecretsUser)
+    scope: refWeb[i]
+    properties: {
+      principalId: webPrincipalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
+    }
+    dependsOn: [databaseUrl, segredoNextauth, segredoTotp, segredoEntraId, segredoEntraTenant, segredoEntraSecret]
+  }
+]
+
+resource refColetor 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = [
+  for nome in segredosColetor: {
+    parent: cofre
+    name: nome
+  }
+]
+
+resource acessoColetor 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for (nome, i) in segredosColetor: {
+    name: guid(cofre.id, nome, coletorPrincipalId, roleKeyVaultSecretsUser)
+    scope: refColetor[i]
+    properties: {
+      principalId: coletorPrincipalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
+    }
+    dependsOn: [databaseUrl, segredoMsClientId, segredoMsCert, segredoMsKey, segredoGoogleEmail, segredoGoogleKey]
+  }
+]
+
+output nomes array = segredosWeb
+output segredosColetor array = segredosColetor

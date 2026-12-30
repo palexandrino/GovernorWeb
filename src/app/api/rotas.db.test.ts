@@ -142,6 +142,20 @@ describe("conectores e coletas", () => {
     expect(outroDominio.status).toBe(400);
   });
 
+  it("ADMIN cadastra conector Azure DevOps com organização e tenant; nome inválido dá 400", async () => {
+    logar(admin, org, "ADMIN");
+    const tenantId = randomUUID();
+    const r = await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "DevOps lab", organizacao: "Org-Lab", tenantId }));
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    const salvo = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conector.findUnique({ where: { id }, select: { identificadorExterno: true, configuracao: true } }));
+    expect(salvo).toEqual({ identificadorExterno: "org-lab", configuracao: { tenantId } });
+    for (const organizacao of ["dev.azure.com/org", "org/../x", ""]) {
+      expect((await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "X", organizacao, tenantId }))).status).toBe(400);
+    }
+    expect((await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "X", organizacao: "outra", tenantId: "nao-guid" }))).status).toBe(400);
+  });
+
   it("coleta: enfileira, recusa duplicada e não enxerga conector de outra organização", async () => {
     logar(admin, org, "ADMIN");
     const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para coletar", tenantId: randomUUID() }));

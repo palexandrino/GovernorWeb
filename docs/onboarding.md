@@ -91,6 +91,7 @@ Entre como **Admin** e vá em **Conectores > Novo conector**.
 | --- | --- | --- |
 | Microsoft | Nome e **Tenant ID** (GUID do tenant monitorado) | Clique em **Abrir consentimento do administrador do tenant**, entre com um Global Admin do lab e aceite. A tela da Microsoft lista exatamente as permissões do passo 1.2 |
 | Google Workspace | Nome, **domínio** e **administrador delegado** (um super admin do lab, usado como `sub` do token só para leitura) | Nada: a delegação do passo 2.2 já autoriza |
+| Azure DevOps | Nome, **organização** (o que vem depois de `dev.azure.com/`) e **Tenant ID** do Entra ligado à organização | Se o tenant ainda não tem o app, use o link de consentimento. Depois, em *Organization settings > Users > Add users*, procure o app pelo nome e adicione com nível **Stakeholder**. Ver [permissions.md](permissions.md#azure-devops) |
 
 ## 4. Validar
 
@@ -116,6 +117,7 @@ Marque cada item:
 - [ ] **Postura**: crie de propósito um admin sem MFA, um convidado antigo e um segredo de app vencendo em menos de 30 dias; depois de coletar, as constatações aparecem com a referência. Corrija na fonte, colete de novo e confira que ficam como resolvidas.
 - [ ] **Aplicativos**: o segredo e o certificado criados aparecem com início e fim; o valor nunca aparece em lugar nenhum.
 - [ ] **Devices**: o device registrado aparece ligado à pessoa; com Intune, a criptografia é preenchida.
+- [ ] **Azure DevOps**: os usuários da organização aparecem como contas da mesma pessoa do Entra, com nível de acesso e último acesso. Desative uma conta de teste no Entra que siga ativa no DevOps: a constatação de conta órfã aparece (crítica se ela for *Project Collection Administrator*). Anote o menor privilégio que funcionou para o service principal.
 - [ ] **Somente leitura**: nenhum log de auditoria do Entra ou do Google mostra alteração feita pelo app do GovernorWeb.
 - [ ] **Revogação**: remova uma permissão (ex.: `Device.Read.All`), colete de novo e confira o aviso no resumo. Os devices já salvos **não** podem sumir.
 
@@ -124,6 +126,6 @@ Anote no PR do teste o que divergiu e abra issue para cada achado.
 ## 6. Desmontar o laboratório
 
 1. Apague os conectores no painel (os eventos deles são apagados junto).
-2. Microsoft: remova o app em **Enterprise applications** do tenant monitorado e apague o app registration.
+2. Microsoft: remova o app em **Enterprise applications** do tenant monitorado e apague o app registration. No Azure DevOps, remova o service principal em *Organization settings > Users*.
 3. Google: remova a entrada da delegação e apague a chave ou a service account.
 4. Apague `gw-ms.key`, `gw-ms.crt` e os valores do `.env.coletor`.

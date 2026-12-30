@@ -33,7 +33,7 @@ export default async function Conectores() {
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-10">
       <Cabecalho
         titulo="Conectores"
-        descricao="Tenants Microsoft e domínios Google monitorados. Toda coleta é somente leitura: o GovernorWeb não cria, altera nem apaga nada nas fontes."
+        descricao="Tenants Microsoft, domínios Google e organizações do Azure DevOps monitorados. Toda coleta é somente leitura: o GovernorWeb não cria, altera nem apaga nada nas fontes."
         acao={<SeloColetor estado={estadoColetor(sinal._max.vistoEm, agora)} ultimoSinal={sinal._max.vistoEm} />}
       />
 
@@ -44,9 +44,11 @@ export default async function Conectores() {
       ) : (
         conectores.map((c) => {
           const lacuna = avaliarLacuna(c.tipo, ultimaPorConector.get(c.id) ?? null, c.criadoEm, agora);
+          // Azure DevOps usa o mesmo app: o consentimento no tenant ligado à organização cria o service principal.
+          const tenantConsent = c.tipo === "MICROSOFT" ? c.identificadorExterno : c.tipo === "AZURE_DEVOPS" ? (c.configuracao as { tenantId?: string }).tenantId : undefined;
           const admConsent =
-            c.tipo === "MICROSOFT" && clientIdMs
-              ? `https://login.microsoftonline.com/${encodeURIComponent(c.identificadorExterno)}/adminconsent?client_id=${encodeURIComponent(clientIdMs)}`
+            tenantConsent && clientIdMs
+              ? `https://login.microsoftonline.com/${encodeURIComponent(tenantConsent)}/adminconsent?client_id=${encodeURIComponent(clientIdMs)}`
               : null;
           return (
             <Cartao
@@ -63,7 +65,8 @@ export default async function Conectores() {
             >
               <div className="grid gap-4 md:grid-cols-3">
                 <div className="space-y-1 text-sm">
-                  <p className="text-slate-400">{c.tipo === "MICROSOFT" ? "Tenant" : "Domínio"}: <span className="font-mono text-slate-200">{c.identificadorExterno}</span></p>
+                  <p className="text-slate-400">{c.tipo === "MICROSOFT" ? "Tenant" : c.tipo === "AZURE_DEVOPS" ? "Organização" : "Domínio"}: <span className="font-mono text-slate-200">{c.identificadorExterno}</span></p>
+                  {c.tipo === "AZURE_DEVOPS" ? <p className="text-slate-400">Tenant: <span className="font-mono text-slate-200">{String((c.configuracao as { tenantId?: string }).tenantId ?? "—")}</span></p> : null}
                   {c.tipo === "GOOGLE" ? <p className="text-slate-400">Admin delegado: <span className="text-slate-200">{String((c.configuracao as { adminDelegado?: string }).adminDelegado ?? "—")}</span></p> : null}
                   <p className="text-slate-400">Contas ativas na base: <span className="text-slate-200">{c._count.contas}</span></p>
                   <p className="text-slate-400">Última coleta: <span className="text-slate-200">{dataHora(c.ultimaColetaEm)}</span></p>

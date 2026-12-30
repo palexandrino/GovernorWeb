@@ -15,3 +15,12 @@ param totpChave = readEnvironmentVariable('GW_TOTP_CHAVE')
 param entraClientId = readEnvironmentVariable('GW_ENTRA_CLIENT_ID')
 param entraTenantId = readEnvironmentVariable('GW_ENTRA_TENANT_ID')
 param entraClientSecret = readEnvironmentVariable('GW_ENTRA_CLIENT_SECRET')
+
+// Coletor (opcional). Sem GW_IMAGEM_COLETOR, nada do coletor é implantado.
+// As credenciais dos tenants vão só para a identidade do coletor (ver docs/implantacao-azure.md).
+param imagemColetor = readEnvironmentVariable('GW_IMAGEM_COLETOR', '')
+param msClientId = readEnvironmentVariable('GW_MS_CLIENT_ID', '')
+param msCertPem = readEnvironmentVariable('GW_MS_CERT_PEM', '')
+param msKeyPem = readEnvironmentVariable('GW_MS_KEY_PEM', '')
+param googleSaEmail = readEnvironmentVariable('GW_GOOGLE_SA_EMAIL', '')
+param googleSaKeyPem = readEnvironmentVariable('GW_GOOGLE_SA_KEY_PEM', '')

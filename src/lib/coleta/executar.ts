@@ -12,7 +12,9 @@ import { log } from "@/lib/log";
 import { fetchSomenteLeitura } from "./http-somente-leitura";
 import { ErroRequisicaoBloqueada } from "./politica-leitura";
 import { credencialGoogle, credencialMicrosoft, ErroCredencial } from "./credenciais";
-import { ErroToken, obterTokenGraph, type TokenAcesso } from "./microsoft/token";
+import { ErroToken, ESCOPO_DEVOPS, obterTokenGraph, type TokenAcesso } from "./microsoft/token";
+import { criarClienteDevOps } from "./devops/cliente";
+import { coletarDevOps } from "./devops/coletor";
 import { criarClienteGraph, ErroGraph, ErroPermissaoGraph } from "./microsoft/graph";
 import { coletarMicrosoft } from "./microsoft/coletor";
 import { ESCOPOS_DISPOSITIVOS_GOOGLE, obterTokenGoogle } from "./google/token";
@@ -90,7 +92,17 @@ async function lerFonte(
       clienteDispositivos: () => criarClienteGoogle({ token: tokenDispositivos, fetchImpl: deps.fetchImpl }),
     });
   }
-  throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
+  if (conector.tipo === "AZURE_DEVOPS") return coletarDevOps(clienteDevOps(conector, deps), conector.identificadorExterno);
+  throw new ErroCredencial(`conector do tipo ${conector.tipo} ainda não é suportado`);
+}
+
+/** Azure DevOps: mesmo app multi-tenant (certificado), token para o recurso do DevOps. */
+function clienteDevOps(conector: { identificadorExterno: string; configuracao: unknown }, deps: Dependencias) {
+  const tenantId = (conector.configuracao as { tenantId?: unknown } | null)?.tenantId;
+  if (typeof tenantId !== "string") throw new ErroCredencial("conector Azure DevOps sem o ID do tenant");
+  const credencial = credencialMicrosoft();
+  const token = tokenEmCache(() => obterTokenGraph(tenantId, credencial, deps.fetchImpl, ESCOPO_DEVOPS));
+  return criarClienteDevOps({ organizacao: conector.identificadorExterno, token, fetchImpl: deps.fetchImpl });
 }
 
 /**
@@ -115,7 +127,11 @@ async function testarAcesso(
     await criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }).obterUm("/admin/directory/v1/users?customer=my_customer&maxResults=1", "usuários");
     return "token obtido por delegação e leitura de usuários permitida no domínio";
   }
-  throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
+  if (conector.tipo === "AZURE_DEVOPS") {
+    await clienteDevOps(conector, deps).obterUm("vsaex", "/_apis/userentitlements?api-version=7.1", "usuários do Azure DevOps");
+    return "token obtido e leitura de usuários permitida na organização do Azure DevOps";
+  }
+  throw new ErroCredencial(`conector do tipo ${conector.tipo} ainda não é suportado`);
 }
 
 type Tx = Parameters<Parameters<typeof comOrganizacao>[1]>[0];

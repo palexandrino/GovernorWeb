@@ -13,6 +13,8 @@ export const RETENCAO_ORIGEM_DIAS: ReadonlyMap<string, number> = new Map([
   ["MICROSOFT", 7],
   // Google Workspace: relatórios de atividade de login e do console por cerca de 6 meses.
   ["GOOGLE", 180],
+  // Azure DevOps: o log de auditoria fica 90 dias (a coleta de eventos do DevOps entra depois).
+  ["AZURE_DEVOPS", 90],
 ]);
 
 /** Sem coleta concluída há mais de 24 horas já pede atenção. */
