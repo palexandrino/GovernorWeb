@@ -5,11 +5,16 @@
 useDefault = true
 
 [allowlist]
-description = "IDs públicos de roles nativas do Azure (não são segredos)"
+description = "IDs públicos de roles nativas do Azure e do Entra ID (não são segredos)"
 # Key Vault Secrets User e AcrPull: identificadores fixos e documentados pela Microsoft
 # (https://learn.microsoft.com/azure/role-based-access-control/built-in-roles).
 # A regra generic-api-key confunde o GUID com chave por causa do nome "Secrets".
 regexes = [
   "4633458b-17de-408a-b874-0445c86b69e6",
   "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+  # Template ID da role nativa "Authentication Administrator" do Entra ID
+  # (https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference),
+  # usado na lista de roles privilegiadas do coletor Microsoft. Mesmo falso positivo da
+  # regra generic-api-key, aqui por causa da palavra "Authentication".
+  "c4e39bd9-1100-46d3-8c65-fb160da0071f",
 ]
