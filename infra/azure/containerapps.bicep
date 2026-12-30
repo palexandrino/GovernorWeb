@@ -1,8 +1,8 @@
 // GovernorWeb — implantação no Azure Container Apps (recomendada)
 //
 // Base comum (rede, NAT, Key Vault, PostgreSQL privado, logs) + ambiente de Container Apps
-// com o painel. Quando os coletores chegarem, eles entram como Container Apps Jobs neste
-// mesmo ambiente. Os segredos são lidos do Key Vault pela identidade gerenciada.
+// com o painel e, opcionalmente, o coletor. Cada um tem a própria identidade gerenciada e lê
+// do Key Vault só os próprios segredos: as chaves dos tenants nunca chegam à web (T30).
 //
 // Uso (veja docs/implantacao-azure.md):
 //   infra/azure/implantar.sh containerapps <resource-group>
@@ -19,6 +19,27 @@ param local string = resourceGroup().location
 
 @description('Imagem da aplicação, de preferência por digest (registro/governorweb@sha256:...).')
 param imagem string
+
+@description('Imagem do coletor (docker build --target coletor), de preferência por digest. Vazio = sem coletor.')
+param imagemColetor string = ''
+
+@description('Application (client) ID do app multi-tenant de coleta (público: a web usa para o link de consentimento).')
+param msClientId string = ''
+
+@secure()
+@description('Certificado público (PEM) do app de coleta. Vai só para o coletor.')
+param msCertPem string = ''
+
+@secure()
+@description('Chave privada (PEM) do certificado do app de coleta. Vai só para o coletor.')
+param msKeyPem string = ''
+
+@description('E-mail da service account do Google (opcional).')
+param googleSaEmail string = ''
+
+@secure()
+@description('Chave privada (PEM) da service account do Google. Vai só para o coletor.')
+param googleSaKeyPem string = ''
 
 @description('false = só base e segredos (primeira etapa de infra/azure/implantar.sh, antes da migração).')
 param implantarAplicacao bool = true
@@ -77,6 +98,14 @@ resource identidade 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31
   location: local
 }
 
+var comColetor = !empty(imagemColetor)
+
+// Identidade própria do coletor: só ela lê as credenciais dos tenants.
+resource identidadeColetor 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (comColetor) {
+  name: '${prefixo}-coletor-id'
+  location: local
+}
+
 module base 'modulos/base.bicep' = {
   name: 'governorweb-base'
   params: {
@@ -88,6 +117,7 @@ module base 'modulos/base.bicep' = {
     postgresAdminSenha: postgresAdminSenha
     acrNome: acrNome
     identidadeNome: identidade.name
+    identidadeColetorNome: comColetor ? identidadeColetor.name : ''
   }
 }
 
@@ -102,6 +132,13 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
     entraClientId: entraClientId
     entraTenantId: entraTenantId
     entraClientSecret: entraClientSecret
+    webPrincipalId: identidade.properties.principalId
+    coletorPrincipalId: comColetor ? identidadeColetor!.properties.principalId : ''
+    msClientId: msClientId
+    msCertPem: msCertPem
+    msKeyPem: msKeyPem
+    googleSaEmail: googleSaEmail
+    googleSaKeyPem: googleSaKeyPem
   }
 }
 
@@ -182,6 +219,8 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao) 
           resources: { cpu: json('0.5'), memory: '1Gi' }
           env: concat(variaveisSegredo, [
             { name: 'NEXTAUTH_URL', value: 'https://${hostAplicacao}' }
+            // Identificador público, só para montar o link de consentimento do administrador.
+            { name: 'GW_MS_CLIENT_ID', value: msClientId }
           ])
         }
       ]
@@ -192,6 +231,63 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao) 
   dependsOn: [gravacaoSegredos]
 }
 
+// ─── Coletor ─────────────────────────────────────────────────────────────────
+// Processo contínuo (fila no PostgreSQL + heartbeat), sem ingress: nada entra, só sai pelo
+// NAT Gateway para o Graph e as APIs do Google. Uma réplica: a fila já serializa por conector.
+
+// Mesma regra do módulo segredos (calculada aqui porque o for precisa dela no início do deploy).
+var segredosColetor = concat(
+  ['database-url'],
+  empty(msClientId) ? [] : ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'],
+  empty(googleSaEmail) ? [] : ['gw-google-sa-email', 'gw-google-sa-key-pem']
+)
+var variavelDoSegredo = {
+  'database-url': 'DATABASE_URL'
+  'gw-ms-client-id': 'GW_MS_CLIENT_ID'
+  'gw-ms-cert-pem': 'GW_MS_CERT_PEM'
+  'gw-ms-key-pem': 'GW_MS_KEY_PEM'
+  'gw-google-sa-email': 'GW_GOOGLE_SA_EMAIL'
+  'gw-google-sa-key-pem': 'GW_GOOGLE_SA_KEY_PEM'
+}
+
+resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao && comColetor) {
+  name: '${prefixo}-coletor'
+  location: local
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${identidadeColetor.id}': {} }
+  }
+  properties: {
+    managedEnvironmentId: ambiente.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      // Sem bloco ingress: o coletor não recebe conexões.
+      activeRevisionsMode: 'Single'
+      registries: empty(acrNome) ? [] : [{ server: base.outputs.acrServidor, identity: identidadeColetor.id }]
+      secrets: [
+        for nome in segredosColetor: {
+          name: nome
+          keyVaultUrl: '${cofreUri}secrets/${nome}'
+          identity: identidadeColetor.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'coletor'
+          image: imagemColetor
+          resources: { cpu: json('0.5'), memory: '1Gi' }
+          env: [for nome in segredosColetor: { name: variavelDoSegredo[nome], secretRef: nome }]
+        }
+      ]
+      scale: { minReplicas: 1, maxReplicas: 1 }
+    }
+  }
+  // Os acessos por segredo precisam existir antes da revisão buscar os segredos.
+  dependsOn: [gravacaoSegredos]
+}
+
 var hostAplicacao = '${nomeWeb}.${ambiente.properties.defaultDomain}'
 
 output urlAplicacao string = 'https://${hostAplicacao}'
@@ -199,3 +295,6 @@ output redirectUriEntra string = 'https://${hostAplicacao}/api/auth/callback/azu
 output hostPostgres string = base.outputs.postgresHost
 output nomeKeyVault string = base.outputs.cofreNome
 output ipSaida string = base.outputs.ipSaida
+output principalWeb string = identidade.properties.principalId
+output principalColetor string = comColetor ? identidadeColetor!.properties.principalId : ''
+output segredosColetor array = comColetor ? segredosColetor : []

@@ -6,6 +6,27 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.2] - 2026-12-31 — coletor no Azure e Azure DevOps
+
+### Adicionado
+- **Conector Azure DevOps** (#20): usuários com nível de acesso, situação da licença e último acesso; grupos de segurança do próprio DevOps com membros diretos; *Project Collection Administrators* e *Project Administrators* como roles privilegiadas. Usa o mesmo app multi-tenant e certificado do conector Microsoft (sem PAT). As contas são unificadas com a pessoa do Entra ID, então a regra de **conta órfã** aponta quem segue ativo no DevOps depois de desativado no Entra (crítica se for admin da coleção), e a de **conta inativa** pega licença parada há mais de 90 dias.
+- **Coletor no Azure** (#22): Container App próprio, sem ingress, com identidade gerenciada separada da web, uma réplica e saída pelo NAT Gateway. Credenciais dos tenants (`GW_MS_*`, `GW_GOOGLE_*`) gravadas no Key Vault por parâmetros seguros e opcionais.
+- Imagem do coletor construída e varrida pelo Trivy no CI.
+
+### Segurança
+- **Acesso ao Key Vault por segredo** (T30): a web e o coletor recebem *Key Vault Secrets User* só nos segredos de cada um, nunca no cofre inteiro. O script de implantação remove a atribuição antiga no cofre inteiro em ambientes já criados (o deploy incremental não apagaria).
+- **Verificação da infra no CI**: `scripts/verificar-infra.mjs` compila os templates e falha se alguma identidade ler o cofre inteiro, se a web referenciar um segredo `gw-*`, se o coletor receber segredo do login do painel, se o coletor tiver ingress ou se web e coletor dividirem a identidade.
+- Conector DevOps: leitura de grupos obrigatória (uma falha de permissão aborta a coleta em vez de apagar grupos e admins já salvos); resposta 203 do DevOps (página de login) tratada como permissão negada; nome da organização validado sem regex sujeita a ReDoS; casos novos no teste de escrita bloqueada (T37).
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - o deploy removia o acesso antigo da web ao cofre só depois de gravar os segredos do coletor, e uma falha deixava a web lendo tudo: agora remove antes e depois e aborta se sobrar qualquer papel de dados do cofre fora dos segredos da web (inclusive herdado);
+  - o verificador de infra deixava passar `concat()`, outros papéis do Key Vault, parâmetro seguro no ambiente da web e identidade dupla: reescrito com expansão de variáveis e coberto por teste de mutação no CI;
+  - licença pendente, vencida ou remoção no DevOps marcava como órfãs as contas do Entra e do Google: só fontes de identidade contam como desligamento;
+  - acima de 1000 grupos o conector truncava e apagaria grupos e admins já salvos: agora falha a coleta; lista de usuários vazia também;
+  - admin da coleção só pelo grupo com o prefixo da organização; descritores de grupo validados antes de irem para a URL; grupo apagado durante a coleta (404) sai do snapshot sem derrubar a coleta;
+  - licença do DevOps nunca usada há mais de 90 dias passa a aparecer como conta inativa;
+  - validação de credencial pela metade no Bicep agora é sempre avaliada.
+- **Registrado como risco aberto (T38):** o cadastro de conector não exige prova de posse do tenant, domínio ou organização. Mitigação planejada na issue #42; até lá, uma instância por cliente.
+
 ## [0.2.0-alpha.1] - 2026-12-31 — início da Fase 1b
 
 ### Adicionado

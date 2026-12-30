@@ -28,7 +28,20 @@ function explicarErro(codigo: string | undefined): string {
   return "o Entra ID recusou o pedido de token";
 }
 
-export async function obterTokenGraph(tenantId: string, credencial: CredencialMicrosoft, fetchImpl: typeof fetch): Promise<TokenAcesso> {
+/** Recurso do Azure DevOps no Entra ID (o mesmo para toda organização). */
+export const ESCOPO_DEVOPS = "499b84ac-1321-427f-aa17-267ca6975798/.default";
+const ESCOPO_GRAPH = "https://graph.microsoft.com/.default";
+
+/**
+ * Token de app (client credentials com certificado). `escopo` só aceita os dois recursos
+ * que o GovernorWeb lê: Graph e Azure DevOps.
+ */
+export async function obterTokenGraph(
+  tenantId: string,
+  credencial: CredencialMicrosoft,
+  fetchImpl: typeof fetch,
+  escopo: typeof ESCOPO_GRAPH | typeof ESCOPO_DEVOPS = ESCOPO_GRAPH,
+): Promise<TokenAcesso> {
   if (!ehGuid(tenantId)) throw new ErroToken("ID do tenant inválido (use o GUID, não o domínio)");
 
   const endpoint = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
@@ -41,7 +54,7 @@ export async function obterTokenGraph(tenantId: string, credencial: CredencialMi
 
   const corpo = new URLSearchParams({
     client_id: credencial.clientId,
-    scope: "https://graph.microsoft.com/.default",
+    scope: escopo,
     grant_type: "client_credentials",
     client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
     client_assertion: assercao,

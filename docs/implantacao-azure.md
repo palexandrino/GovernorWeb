@@ -53,6 +53,19 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 | `totp-encryption-key` | `TOTP_ENCRYPTION_KEY` | `openssl rand -hex 32` |
 | `entra-client-id` / `entra-tenant-id` / `entra-client-secret` | `ENTRA_*` | App registration de login |
 
+**Quem lê o quê.** Web e coletor têm identidades gerenciadas separadas (`<prefixo>-id` e `<prefixo>-coletor-id`), e a role *Key Vault Secrets User* é atribuída no escopo de **cada segredo**, nunca no cofre inteiro:
+
+| Segredo | Web | Coletor |
+| --- | :---: | :---: |
+| `database-url` | ✓ | ✓ |
+| `nextauth-secret`, `totp-encryption-key`, `entra-*` | ✓ | — |
+| `gw-ms-client-id`, `gw-ms-cert-pem`, `gw-ms-key-pem` | — | ✓ |
+| `gw-google-sa-email`, `gw-google-sa-key-pem` | — | ✓ |
+
+A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
+
+O script de implantação precisa do `jq` (já vem no Cloud Shell). Antes e depois de gravar os segredos, ele remove da web qualquer acesso ao cofre inteiro e, no fim, aborta se a web tiver papel de dados do Key Vault fora dos próprios segredos, inclusive herdado do resource group ou da assinatura (esses ele não apaga: mostra quais são para você remover). Ao desligar o coletor, os segredos `gw-*` e as atribuições do coletor continuam no cofre (o deploy incremental não apaga); a web nunca os lê, mas apague-os se o coletor não voltar.
+
 `NEXTAUTH_URL` não é segredo. O template calcula o valor a partir do nome da aplicação.
 
 As senhas das roles do banco nunca chegam ao servidor em texto. A migração calcula o verificador SCRAM-SHA-256 dentro do container e envia só o verificador. Senhas devem usar apenas caracteres ASCII imprimíveis.
@@ -70,6 +83,12 @@ export GW_IPS_PERMITIDOS='203.0.113.10/32'      # CIDR IPv4 que podem abrir o pa
 export GW_PG_ADMIN_SENHA='...'  GW_PG_DONA_SENHA='...'  GW_PG_APP_SENHA='...'
 export GW_NEXTAUTH_SECRET='...' GW_TOTP_CHAVE='...'
 export GW_ENTRA_CLIENT_ID='...' GW_ENTRA_TENANT_ID='...' GW_ENTRA_CLIENT_SECRET='...'
+
+# Coletor (opcional; só Container Apps). Sem GW_IMAGEM_COLETOR, nada do coletor é implantado.
+export GW_IMAGEM_COLETOR='<acr>.azurecr.io/governorweb-coletor@sha256:...'
+export GW_MS_CLIENT_ID='...'                      # app multi-tenant de coleta (ver docs/onboarding.md)
+export GW_MS_CERT_PEM="$(cat gw-ms.crt)" GW_MS_KEY_PEM="$(cat gw-ms.key)"
+export GW_GOOGLE_SA_EMAIL='...' GW_GOOGLE_SA_KEY_PEM='...'   # opcional
 ```
 
 Para não deixar senhas no histórico do shell, carregue as variáveis de um arquivo fora do repositório (`set -a; . ~/gw-lab.env; set +a`). O `.gitignore` e o `.dockerignore` já ignoram `*.env`.
@@ -84,13 +103,13 @@ infra/azure/implantar.sh webapp <resource-group>
 
 O script valida as variáveis e recusa faixa `/0`, CIDR inválido e chaves fora do formato. O template também falha se alguma faixa liberar a internet inteira. Depois disso, roda três etapas:
 
-1. **Base e segredos:** rede, NAT, NSGs, Key Vault, PostgreSQL, identidade e segredos. A aplicação em execução não é alterada.
+1. **Base e segredos:** rede, NAT, NSGs, Key Vault, PostgreSQL, identidades, segredos e o acesso por segredo. A aplicação em execução não é alterada. Em ambientes criados antes da v0.2.0-alpha.2, o script também remove a leitura do cofre inteiro que a identidade da web tinha (o deploy incremental não apaga atribuições antigas).
 2. **Migração:** um Container Instance na sub-rede `migracao` roda `infra/db/migrar.sh` (funções compartilhadas em `infra/azure/comum.sh`):
    - cria as roles se faltarem e reaplica as senhas, com o administrador do servidor;
    - aplica as migrações com a role dona, com TLS verificado (`verify-full` no psql, `sslaccept=strict` no Prisma).
 
    O script espera o container terminar e exige código de saída 0. Depois mostra o log e **apaga o container**, que guarda as senhas como `secureValue`. Se a migração falhar, a aplicação não é atualizada e o container fica para análise.
-3. **Aplicação:** sobe a imagem nova, com uma réplica (exceção E4).
+3. **Aplicação:** sobe a imagem nova da web, com uma réplica (exceção E4), e, se `GW_IMAGEM_COLETOR` estiver definida, o coletor: Container App sem ingress, uma réplica, saída pelo NAT Gateway.
 
 O ARM considera um Container Instance pronto assim que ele inicia, sem esperar o fim. Por isso quem espera o término é o script, e não um `dependsOn`.
 
@@ -109,7 +128,7 @@ infra/azure/bootstrap.sh <resource-group> --organizacao "Minha organização" --
 
 ## 4. Nova versão
 
-Publique as duas imagens, atualize `GW_IMAGEM` e `GW_IMAGEM_MIGRACAO` e rode o script de novo. Cada execução de migração recebe um nome novo (data e hora).
+Publique as imagens (`docker build .`, `--target migracao` e `--target coletor`), atualize `GW_IMAGEM`, `GW_IMAGEM_MIGRACAO` e `GW_IMAGEM_COLETOR` e rode o script de novo. Cada execução de migração recebe um nome novo (data e hora).
 
 Durante a etapa 2, a versão anterior continua no ar sobre o esquema novo. Por isso as migrações precisam ser compatíveis com a versão anterior: primeiro acrescentar, depois remover em outra versão (expand/contract).
 
@@ -117,9 +136,22 @@ Para um deploy sem migração, deixe `GW_IMAGEM_MIGRACAO` vazio.
 
 ## 5. Saída de rede e coletores
 
-O NAT Gateway dá um IP de saída fixo (saída `ipSaida`) à aplicação, nos dois caminhos, e à migração. Ele serve para liberar o GovernorWeb em listas de IP de quem for monitorado.
+O NAT Gateway dá um IP de saída fixo (saída `ipSaida`) à aplicação, nos dois caminhos, ao coletor e à migração. O coletor só existe na variante Container Apps; no caminho Web App, rode o coletor fora (ex.: `docker compose --profile coletor`). Ele serve para liberar o GovernorWeb em listas de IP de quem for monitorado.
 
 O NAT não controla destino. A barreira de destino continua sendo a allowlist do cliente HTTP somente leitura (exceção E3 em `docs/security-exceptions.md`). Nenhum coletor vai para produção sem egress controlado.
+
+### Conferir o isolamento depois do deploy (critério da issue #22)
+
+```bash
+cofre=$(az keyvault list -g <rg> --query "[0].id" -o tsv)
+web=$(az identity show -g <rg> -n "$GW_PREFIXO-id" --query principalId -o tsv)
+coletor=$(az identity show -g <rg> -n "$GW_PREFIXO-coletor-id" --query principalId -o tsv)
+# Escopos onde cada identidade pode ler: a web não pode aparecer em nenhum gw-* nem no cofre inteiro.
+az role assignment list --all --assignee "$web" --query "[?roleDefinitionName=='Key Vault Secrets User'].scope" -o tsv
+az role assignment list --all --assignee "$coletor" --query "[?roleDefinitionName=='Key Vault Secrets User'].scope" -o tsv
+```
+
+O cofre é privado, então o teste de leitura negada (a web tentando ler `gw-ms-key-pem`) só dá para fazer de dentro da rede: no console do container da web, `curl` no endpoint de token da identidade gerenciada e depois no Key Vault deve voltar **403 Forbidden**.
 
 ## 6. Remover e recriar
 

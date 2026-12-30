@@ -29,6 +29,12 @@ const TENTATIVAS_DE_ESCRITA: ReadonlyArray<{ conector: string; metodo: string; u
   { conector: "Google: adicionar membro a grupo", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/groups/g/members", corpo: { email: "x@y" } },
   { conector: "Google: atribuir role de admin", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/customer/my_customer/roleassignments", corpo: { roleId: "1", assignedTo: "u" } },
   { conector: "Google: forçar logout", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/users/u/signOut" },
+  // Fase 1b: Azure DevOps (vizinhos das leituras de usuários, grupos e membros)
+  { conector: "Azure DevOps: alterar licença", metodo: "PATCH", url: "https://vsaex.dev.azure.com/org/_apis/userentitlements/u?api-version=7.1", corpo: [{ op: "replace", path: "/accessLevel", value: { accountLicenseType: "express" } }] },
+  { conector: "Azure DevOps: adicionar membro a grupo", metodo: "PUT", url: "https://vssps.dev.azure.com/org/_apis/graph/memberships/aad.u/vssgp.g?api-version=7.1-preview.1" },
+  { conector: "Azure DevOps: remover usuário da organização", metodo: "DELETE", url: "https://vsaex.dev.azure.com/org/_apis/userentitlements/u?api-version=7.1" },
+  { conector: "Azure DevOps: revogar PATs", metodo: "POST", url: "https://vssps.dev.azure.com/org/_apis/tokenadmin/revocations?api-version=7.1-preview.1", corpo: [{ authorizationId: "a" }] },
+  { conector: "Azure DevOps: criar grupo", metodo: "POST", url: "https://vssps.dev.azure.com/org/_apis/graph/groups?api-version=7.1-preview.1", corpo: { displayName: "x" } },
 ];
 
 describe("gate da Fase 0: nenhuma escrita chega à rede", () => {

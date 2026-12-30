@@ -27,6 +27,9 @@ param acrNome string = ''
 @description('Nome da identidade gerenciada da aplicação (criada no template de cima).')
 param identidadeNome string
 
+@description('Nome da identidade gerenciada do coletor (opcional). Recebe só AcrPull aqui; o acesso aos segredos é por segredo, no módulo segredos.')
+param identidadeColetorNome string = ''
+
 var sufixo = uniqueString(resourceGroup().id, prefixo)
 var nomeKeyVault = nomeCofre(prefixo, sufixo)
 
@@ -282,18 +285,8 @@ resource endpointCofreDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGrou
   }
 }
 
-// Key Vault Secrets User: a identidade só LÊ segredos.
-var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
-
-resource acessoCofre 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(cofre.id, identidade.id, roleKeyVaultSecretsUser)
-  scope: cofre
-  properties: {
-    principalId: identidade.properties.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
-  }
-}
+// Leitura de segredos: atribuída por segredo no módulo `segredos` (web e coletor separados),
+// nunca no cofre inteiro. Ver ameaça T30 em docs/threat-model.md.
 
 // ─── Registro de imagens (opcional) ──────────────────────────────────────────
 
@@ -308,6 +301,20 @@ resource acessoRegistro 'Microsoft.Authorization/roleAssignments@2022-04-01' = i
   scope: registro
   properties: {
     principalId: identidade.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleAcrPull)
+  }
+}
+
+resource identidadeColetor 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (!empty(identidadeColetorNome)) {
+  name: empty(identidadeColetorNome) ? 'nenhuma' : identidadeColetorNome
+}
+
+resource acessoRegistroColetor 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(acrNome) && !empty(identidadeColetorNome)) {
+  name: guid(resourceGroup().id, acrNome, identidadeColetorNome, roleAcrPull)
+  scope: registro
+  properties: {
+    principalId: identidadeColetor!.properties.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleAcrPull)
   }

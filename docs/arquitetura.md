@@ -179,7 +179,7 @@ flowchart TB
     C -->|"GET pela allowlist"| F
 ```
 
-As chaves dos tenants ficam só no `.env.coletor` (ou no segredo do container do coletor no Azure) e nunca chegam ao processo web (ameaça T30 no [modelo de ameaças](threat-model.md)).
+As chaves dos tenants ficam só no `.env.coletor` ou, no Azure, em segredos do Key Vault que só a identidade gerenciada do coletor pode ler (acesso atribuído por segredo, conferido no CI por `scripts/verificar-infra.mjs`). Elas nunca chegam ao processo web (ameaça T30 no [modelo de ameaças](threat-model.md)).
 
 | Camada | Escolha | Por quê |
 | --- | --- | --- |

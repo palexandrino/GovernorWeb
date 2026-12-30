@@ -512,3 +512,31 @@ describe("v0.2.0: aplicativos e devices", () => {
   });
 });
 
+
+describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
+  it("unifica as contas do DevOps com a pessoa do Entra e aponta admin da coleção ainda ativo depois de desligado", async () => {
+    const { criarClienteDevOps } = await import("@/lib/coleta/devops/cliente");
+    const { coletarDevOps } = await import("@/lib/coleta/devops/coletor");
+    const { rotasDevOps } = await import("@/test/graph-falso");
+    const falso = criarFetchFalso(rotasDevOps);
+    const snapshot = await coletarDevOps(criarClienteDevOps({ organizacao: "empresa-demo", token: async () => "t", fetchImpl: criarFetchSomenteLeitura(falso.fetchFalso), esperar: async () => {} }), "empresa-demo");
+
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const dev = await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "DevOps demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: TENANT } } });
+      await persistirSnapshot(tx, org, dev.id, snapshot, AGORA);
+      await unificarPessoas(tx, org);
+      await recalcularPostura(tx, org, AGORA);
+      const diegoDevOps = await tx.conta.findFirst({ where: { conectorId: dev.id, idExterno: "aad.diego" }, select: { id: true, pessoaId: true } });
+      const diegoEntra = await tx.conta.findFirst({ where: { conectorId: conectorMs, idExterno: "u-diego" }, select: { pessoaId: true } });
+      const orfa = await tx.constatacao.findFirst({ where: { regra: "CONTA_ORFA", contaId: diegoDevOps?.id, resolvidaEm: null }, select: { severidade: true } });
+      const pca = await tx.papelAtribuido.count({ where: { contaId: diegoDevOps?.id, privilegiado: true } });
+      return { diegoDevOps, diegoEntra, orfa, pca, dev: dev.id };
+    }, { timeoutMs: 60_000 });
+
+    expect(r.diegoDevOps?.pessoaId).toBeTruthy();
+    expect(r.diegoDevOps?.pessoaId).toBe(r.diegoEntra?.pessoaId);
+    expect(r.pca).toBe(1);
+    // Admin da coleção ativo no DevOps com a pessoa desativada no Entra: crítico.
+    expect(r.orfa?.severidade).toBe("CRITICA");
+  });
+});

@@ -115,6 +115,20 @@ const dispositivosGoogle: DispositivoColetado[] = [
   disp("cros-diego", { nome: "Chromebook", sistema: "ChromeOS", versaoSistema: "131", origem: "GOOGLE_CHROMEOS", vinculo: "Gerenciado pelo Google", criptografado: null, conformidade: "DESCONHECIDA", contas: [`diego.rocha@${dom}`] }),
 ];
 
+// Azure DevOps fictício (v0.2.0-alpha.2): Diego segue ativo e admin da coleção depois de desligado no Entra.
+const devops = (id: string, nome: string, login: string, nivel: string, ultimoDias: number | null, extra: Partial<ContaColetada> = {}): ContaColetada => ({
+  idExterno: id, login: `${login}@${dom}`, email: `${login}@${dom}`, nomeExibicao: nome, tipo: "USUARIO", habilitada: true,
+  ultimoLoginEm: ultimoDias === null ? null : dias(ultimoDias), criadaNaOrigemEm: dias(700), matricula: null, departamento: null, cargo: null,
+  mfaRegistrado: null, mfaResistentePhishing: null, mfaMetodos: [], dados: { nivelAcesso: nivel, statusLicenca: "active", origem: "aad" }, ...extra,
+});
+const contasDevOps: ContaColetada[] = [
+  devops("aad.ana", "Ana Souza", "ana.souza", "Basic", 1),
+  devops("aad.diego", "Diego Rocha", "diego.rocha", "Basic", 6),
+  devops("aad.eduardo", "Eduardo Nunes", "eduardo.nunes", "Basic + Test Plans", 0.2),
+  devops("aad.gustavo", "Gustavo Pires", "gustavo.pires", "Basic", 2),
+  devops("aad.igor", "Igor Martins", "igor.martins", "Stakeholder", 150),
+];
+
 async function main() {
   const dona = new Client({ connectionString: process.env.DATABASE_URL_MIGRATE });
   await dona.connect();
@@ -128,6 +142,23 @@ async function main() {
   await comOrganizacao(ctx, async (tx) => {
     const ms = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant Empresa Demo", identificadorExterno: "11111111-2222-3333-4444-555555555555" } });
     const gg = await tx.conector.create({ data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace Empresa Demo", identificadorExterno: dom, configuracao: { adminDelegado: `admin@${dom}` } } });
+    const dv = await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "Azure DevOps Empresa Demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: "11111111-2222-3333-4444-555555555555" } } });
+    const snapDv: Snapshot = {
+      contas: contasDevOps,
+      grupos: [
+        { idExterno: "vssgp.pca", nome: "[empresa-demo]\\Project Collection Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.diego", "aad.gustavo"] },
+        { idExterno: "vssgp.padm", nome: "[Pagamentos]\\Project Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.eduardo"] },
+        { idExterno: "vssgp.contrib", nome: "[Pagamentos]\\Contributors", email: null, tipo: "SEGURANCA", membros: ["aad.ana", "aad.eduardo", "aad.igor"] },
+      ],
+      papeis: [
+        { contaIdExterno: "aad.diego", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+        { contaIdExterno: "aad.gustavo", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+        { contaIdExterno: "aad.eduardo", papelIdExterno: "devops:project-administrators:pagamentos", papelNome: "Project Administrators", escopo: "Projeto Pagamentos", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      ],
+      licencas: [],
+      eventos: [],
+      avisos: [],
+    };
 
     const snapMs: Snapshot = {
       contas: pessoasMs.map((p) => conta(p, false)),
@@ -164,6 +195,7 @@ async function main() {
 
     await persistirSnapshot(tx, org, ms.id, snapMs, agora);
     await persistirSnapshot(tx, org, gg.id, snapGg, agora);
+    await persistirSnapshot(tx, org, dv.id, snapDv, agora);
     await unificarPessoas(tx, org);
     const postura = await recalcularPostura(tx, org, agora);
     const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; resumo?: object; erro?: string }) =>
@@ -183,8 +215,12 @@ async function main() {
     await coleta(gg.id, horas(30), { resumo: { contas: snapGg.contas.length, eventosNovos: 0, constatacoesAbertas: postura.abertas, duracaoSegundos: 7 } });
     await tx.conector.update({ where: { id: gg.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(30) } });
 
+    // Azure DevOps: coleta de 2 horas atrás.
+    await coleta(dv.id, horas(2), { resumo: { contas: snapDv.contas.length, grupos: snapDv.grupos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 6 } });
+    await tx.conector.update({ where: { id: dv.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(2) } });
+
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.1.1')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.2.0-alpha.2')`;
   }, { timeoutMs: 120_000 });
   console.log(JSON.stringify({ org, op }));
 }

@@ -57,7 +57,49 @@ implantar_principal() {
 
 # ─── 1. Base e segredos ──────────────────────────────────────────────────────
 echo "== 1/3 Base e segredos"
+# ─── Acesso ao Key Vault: só por segredo (ameaça T30) ─────────────────────────
+# Até a v0.2.0-alpha.1 a identidade da web lia o cofre inteiro. O deploy incremental não apaga
+# atribuições antigas, então o script remove a do cofre inteiro ANTES da etapa 1 (que grava os
+# segredos do coletor) e confere de novo no fim. As revisões em execução mantêm os segredos já lidos.
+PAPEIS_DADOS_COFRE="Key Vault Secrets User|Key Vault Secrets Officer|Key Vault Administrator|Key Vault Data Access Administrator|Key Vault Reader"
+cofre_id() { az keyvault list -g "$grupo" --query "[?starts_with(name, '${GW_PREFIXO:-gwlab}kv')].id | [0]" -o tsv; }
+principal_web() { az identity show -g "$grupo" -n "${GW_PREFIXO:-gwlab}-id" --query principalId -o tsv 2>/dev/null || true; }
+
+# Remove papel de dados da web no escopo do cofre inteiro. Atribuições herdadas (resource group,
+# assinatura) não são apagadas pelo script: conferir_acesso_web aborta o deploy e mostra quais são.
+remover_acesso_cofre_inteiro() {
+  local cofre principal id
+  cofre="$(cofre_id)"; principal="$(principal_web)"
+  [[ -n "$cofre" && -n "$principal" ]] || return 0
+  while read -r id; do
+    [[ -n "$id" ]] || continue
+    echo "   removendo acesso da web ao cofre inteiro: $id"
+    az role assignment delete --ids "$id" > /dev/null
+  done < <(az role assignment list --all --assignee "$principal" -o json \
+    | jq -r --arg cofre "${cofre,,}" --arg papeis "$PAPEIS_DADOS_COFRE" \
+      '.[] | select((.roleDefinitionName | test("^(" + $papeis + ")$")) and ((.scope | ascii_downcase) | contains("/secrets/") | not) and ((.scope | ascii_downcase) == $cofre)) | .id')
+}
+
+# A web só pode ter papel de dados do cofre em segredos dela; senão o deploy é abortado.
+conferir_acesso_web() {
+  local principal indevidos
+  principal="$(principal_web)"
+  [[ -n "$principal" ]] || return 0
+  indevidos="$(az role assignment list --all --assignee "$principal" -o json \
+    | jq -r --arg papeis "$PAPEIS_DADOS_COFRE" \
+      '.[] | select(.roleDefinitionName | test("^(" + $papeis + ")$")) | .scope | select((ascii_downcase | test("/secrets/(database-url|nextauth-secret|totp-encryption-key|entra-client-id|entra-tenant-id|entra-client-secret)$")) | not)')"
+  if [[ -n "$indevidos" ]]; then
+    echo "ERRO: a identidade da web tem acesso a dados do Key Vault fora dos próprios segredos:" >&2
+    echo "$indevidos" >&2
+    exit 1
+  fi
+}
+
+command -v jq > /dev/null || { echo "jq é necessário para conferir o acesso ao Key Vault." >&2; exit 1; }
+remover_acesso_cofre_inteiro
 com_nova_tentativa implantar_principal false base > /dev/null
+remover_acesso_cofre_inteiro
+conferir_acesso_web
 
 # ─── 2. Migração ─────────────────────────────────────────────────────────────
 if [[ -n "${GW_IMAGEM_MIGRACAO:-}" ]]; then
@@ -76,3 +118,4 @@ fi
 # ─── 3. Aplicação ────────────────────────────────────────────────────────────
 echo "== 3/3 Aplicação"
 com_nova_tentativa implantar_principal true aplicacao
+conferir_acesso_web
