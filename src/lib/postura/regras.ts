@@ -94,6 +94,41 @@ export const REGRAS: Readonly<Record<string, { titulo: string; referencia: strin
     referencia: "ISO 27001 A.5.16 (gestão de identidade); LGPD art. 6º, V (qualidade dos dados)",
     recomendacao: "Conferir a matrícula e o e-mail nas duas fontes e vincular a conta à pessoa certa manualmente.",
   },
+  CREDENCIAL_VENCIDA: {
+    titulo: "Credencial de aplicativo vencida",
+    referencia: "Microsoft Entra: práticas recomendadas de credenciais de aplicativos; CIS Controls 5.3",
+    recomendacao: "Remover a credencial vencida e, se o aplicativo ainda é usado, emitir outra (preferencialmente certificado ou identidade federada).",
+  },
+  CREDENCIAL_VENCENDO: {
+    titulo: "Credencial de aplicativo vence em até 30 dias",
+    referencia: "ISO 27001 A.8.24 (uso de criptografia: gestão de chaves); CIS Controls 5.3",
+    recomendacao: "Planejar a rotação antes do vencimento para não parar a integração.",
+  },
+  SEGREDO_VALIDADE_LONGA: {
+    titulo: "Segredo de aplicativo com validade acima de 12 meses",
+    referencia: "Microsoft Entra: recomendação de segredos com validade curta; CISA SCuBA MS.AAD (credenciais de aplicativos)",
+    recomendacao: "Trocar por certificado ou identidade federada (workload identity federation); se o segredo for inevitável, validade de no máximo 12 meses.",
+  },
+  APLICATIVO_SEM_DONO: {
+    titulo: "Aplicativo com credencial e sem dono",
+    referencia: "CISA SCuBA MS.AAD (governança de aplicativos); ISO 27001 A.5.9 (inventário com dono)",
+    recomendacao: "Definir ao menos dois donos responsáveis pelo aplicativo e pela rotação das credenciais.",
+  },
+  DISPOSITIVO_SEM_CRIPTOGRAFIA: {
+    titulo: "Device sem criptografia de disco",
+    referencia: "CIS Controls 3.6; PCI DSS 4.0 req. 3.5; ISO 27001 A.8.1",
+    recomendacao: "Exigir BitLocker, FileVault ou criptografia do sistema por política de conformidade.",
+  },
+  DISPOSITIVO_NAO_CONFORME: {
+    titulo: "Device fora de conformidade",
+    referencia: "CISA SCuBA MS.AAD.3.7 (exigir device em conformidade); CIS Controls 4.1",
+    recomendacao: "Corrigir o device ou bloquear o acesso por acesso condicional até voltar à conformidade.",
+  },
+  DISPOSITIVO_SEM_CONTATO: {
+    titulo: "Device gerenciado sem contato há mais de 30 dias",
+    referencia: "CIS Controls 1.1 (inventário atualizado)",
+    recomendacao: "Confirmar se o aparelho ainda existe; retirar do inventário e revogar o acesso dos que foram perdidos ou devolvidos.",
+  },
   LICENCA_EM_CONTA_DESABILITADA: {
     titulo: "Licença atribuída a conta desabilitada",
     referencia: "Boas práticas de gestão de licenças (FinOps)",
@@ -197,4 +232,77 @@ export function avaliarPostura(contas: ContaPostura[], agora = new Date()): Cons
 
 function privilegiadaAtiva(c: ContaPostura): boolean {
   return c.papeis.some((p) => p.privilegiado && p.atribuicao === "ATIVA");
+}
+
+
+// ─── Aplicativos e devices (Fase 1b, issues #18 e #19) ─────────────────────────
+
+export interface AplicativoPostura {
+  id: string;
+  conectorId: string;
+  nome: string;
+  tipo: string;
+  donos: string[];
+  /** idExterno é o id da credencial na origem (keyId): estável entre coletas, ao contrário do id interno. */
+  credenciais: { idExterno: string; tipo: string; nome: string | null; inicio: Date | null; fim: Date | null }[];
+}
+
+export interface DispositivoPostura {
+  id: string;
+  conectorId: string;
+  nome: string | null;
+  gerenciado: boolean | null;
+  habilitado: boolean | null;
+  criptografado: boolean | null;
+  conformidade: string;
+  ultimoContatoEm: Date | null;
+  /** Primeira conta ligada ao device (e a pessoa dela), para a constatação apontar alguém. */
+  contaId: string | null;
+  pessoaId: string | null;
+}
+
+const DIA_MS = 86_400_000;
+
+function constatacao(regra: string, chave: string, severidade: Severidade, sufixo: string, conectorId: string, detalhes: ConstatacaoCalculada["detalhes"], conta?: { contaId: string | null; pessoaId: string | null }): ConstatacaoCalculada {
+  const base = new Map(Object.entries(REGRAS)).get(regra);
+  return { regra, chave, severidade, titulo: `${base?.titulo ?? regra}: ${sufixo}`, pessoaId: conta?.pessoaId ?? null, contaId: conta?.contaId ?? null, conectorId, detalhes };
+}
+
+/** Regras sobre credenciais de aplicativos e devices. Funções puras, como avaliarPostura. */
+export function avaliarRecursos(aplicativos: AplicativoPostura[], dispositivos: DispositivoPostura[], agora = new Date()): ConstatacaoCalculada[] {
+  const saida: ConstatacaoCalculada[] = [];
+  const t = agora.getTime();
+
+  for (const a of aplicativos) {
+    const validas = a.credenciais.filter((c) => !c.fim || c.fim.getTime() > t);
+    for (const c of a.credenciais) {
+      const chave = `${a.id}:${c.idExterno}`;
+      const rotuloCred = `${a.nome}${c.nome ? ` (${c.nome})` : ""}`;
+      const detalhes = { tipo: c.tipo, fim: c.fim?.toISOString() ?? null };
+      if (c.fim && c.fim.getTime() <= t) {
+        // Vencida sem outra válida: a integração provavelmente parou.
+        saida.push(constatacao("CREDENCIAL_VENCIDA", chave, validas.length === 0 ? "ALTA" : "BAIXA", rotuloCred, a.conectorId, detalhes));
+      } else if (c.fim && c.fim.getTime() - t <= 30 * DIA_MS) {
+        saida.push(constatacao("CREDENCIAL_VENCENDO", chave, "MEDIA", rotuloCred, a.conectorId, detalhes));
+      }
+      if (c.tipo === "SEGREDO" && c.inicio && c.fim && c.fim.getTime() > t && c.fim.getTime() - c.inicio.getTime() > 366 * DIA_MS) {
+        saida.push(constatacao("SEGREDO_VALIDADE_LONGA", chave, "MEDIA", rotuloCred, a.conectorId, { ...detalhes, validadeDias: Math.round((c.fim.getTime() - c.inicio.getTime()) / DIA_MS) }));
+      }
+    }
+    if (a.tipo === "REGISTRO" && a.donos.length === 0 && validas.length > 0) {
+      saida.push(constatacao("APLICATIVO_SEM_DONO", a.id, "MEDIA", a.nome, a.conectorId, { credenciaisValidas: validas.length }));
+    }
+  }
+
+  for (const d of dispositivos) {
+    if (d.habilitado === false) continue;
+    const rotuloDisp = d.nome ?? d.id;
+    const conta = { contaId: d.contaId, pessoaId: d.pessoaId };
+    if (d.criptografado === false) saida.push(constatacao("DISPOSITIVO_SEM_CRIPTOGRAFIA", d.id, "ALTA", rotuloDisp, d.conectorId, {}, conta));
+    if (d.conformidade === "NAO_CONFORME") saida.push(constatacao("DISPOSITIVO_NAO_CONFORME", d.id, "MEDIA", rotuloDisp, d.conectorId, {}, conta));
+    if (d.gerenciado && d.ultimoContatoEm && t - d.ultimoContatoEm.getTime() > 30 * DIA_MS) {
+      saida.push(constatacao("DISPOSITIVO_SEM_CONTATO", d.id, "BAIXA", rotuloDisp, d.conectorId, { ultimoContato: d.ultimoContatoEm.toISOString() }, conta));
+    }
+  }
+  return saida;
 }

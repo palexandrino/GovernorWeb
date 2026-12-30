@@ -73,12 +73,63 @@ export interface EventoColetado {
   detalhes: Record<string, ValorSimples>;
 }
 
+/** Metadados de segredo ou certificado (o valor nunca é coletado). */
+export interface CredencialColetada {
+  idExterno: string;
+  tipo: "SEGREDO" | "CERTIFICADO";
+  nome: string | null;
+  inicio: Date | null;
+  fim: Date | null;
+}
+
+export interface AplicativoColetado {
+  idExterno: string;
+  appId: string | null;
+  nome: string;
+  tipo: "REGISTRO" | "SERVICE_PRINCIPAL";
+  doProprioTenant: boolean | null;
+  habilitado: boolean | null;
+  /** Logins ou nomes dos donos (no máximo 50). */
+  donos: string[];
+  criadoNaOrigemEm: Date | null;
+  credenciais: CredencialColetada[];
+}
+
+export type OrigemDispositivo = "ENTRA" | "INTUNE" | "GOOGLE_MOVEL" | "GOOGLE_CHROMEOS";
+
+export interface DispositivoColetado {
+  idExterno: string;
+  nome: string | null;
+  sistema: string | null;
+  versaoSistema: string | null;
+  origem: OrigemDispositivo;
+  vinculo: string | null;
+  conformidade: "CONFORME" | "NAO_CONFORME" | "DESCONHECIDA";
+  gerenciado: boolean | null;
+  /** undefined = a fonte que informa (Intune) não foi lida nesta coleta: o valor salvo é mantido. */
+  criptografado: boolean | null | undefined;
+  habilitado: boolean | null;
+  ultimoContatoEm: Date | null;
+  /** idExterno das contas donas ou usuárias (ou o login, quando a fonte só dá o e-mail). */
+  contas: string[];
+}
+
 export interface Snapshot {
   contas: ContaColetada[];
   grupos: GrupoColetado[];
   papeis: PapelColetado[];
   licencas: LicencaColetada[];
   eventos: EventoColetado[];
+  /** Fase 1b (opcionais: fontes que ainda não coletam deixam vazio). */
+  aplicativos?: AplicativoColetado[];
+  dispositivos?: DispositivoColetado[];
+  /**
+   * Partes do inventário lidas com sucesso nesta coleta. A persistência só remove itens dessas
+   * partes: um 403 numa fonte (ex.: Intune sem licença) não apaga o que veio dela antes.
+   * Ausente = todas as partes presentes na lista foram lidas.
+   */
+  tiposAplicativoLidos?: AplicativoColetado["tipo"][];
+  origensDispositivoLidas?: OrigemDispositivo[];
   /** Partes que não puderam ser coletadas (ex.: permissão ou licença ausente). Sem dado pessoal. */
   avisos: string[];
 }

@@ -13,6 +13,9 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { Snapshot } from "@/lib/coleta/tipos";
 
 export interface ResumoPersistencia {
+  aplicativos: number;
+  credenciais: number;
+  dispositivos: number;
   contas: number;
   contasRemovidas: number;
   grupos: number;
@@ -143,7 +146,88 @@ export async function persistirSnapshot(
   let eventosNovos = 0;
   for (const lote of emLotes(eventos)) eventosNovos += (await tx.evento.createMany({ data: lote, skipDuplicates: true })).count;
 
+  // ── Aplicativos e credenciais (#18): substituídos; só metadados ────────────
+  let aplicativos = 0;
+  let credenciais = 0;
+  if (snapshot.aplicativos) {
+    const idsApps: string[] = [];
+    const novasCreds: Prisma.CredencialAplicativoCreateManyInput[] = [];
+    for (const a of snapshot.aplicativos) {
+      const dadosApp = {
+        appId: a.appId,
+        nome: a.nome,
+        tipo: a.tipo,
+        doProprioTenant: a.doProprioTenant,
+        habilitado: a.habilitado,
+        donos: a.donos,
+        criadoNaOrigemEm: a.criadoNaOrigemEm,
+        coletadoEm: agora,
+      };
+      const app = await tx.aplicativo.upsert({
+        where: { conectorId_idExterno: { conectorId, idExterno: a.idExterno } },
+        create: { organizacaoId, conectorId, idExterno: a.idExterno, ...dadosApp },
+        update: dadosApp,
+        select: { id: true },
+      });
+      idsApps.push(app.id);
+      for (const c of new Map(a.credenciais.map((c) => [c.idExterno, c])).values()) {
+        novasCreds.push({ organizacaoId, aplicativoId: app.id, idExterno: c.idExterno, tipo: c.tipo, nome: c.nome, inicio: c.inicio, fim: c.fim });
+      }
+    }
+    // Credenciais substituídas em lote (sem uma ida ao banco por aplicativo).
+    for (const lote of emLotes(idsApps)) await tx.credencialAplicativo.deleteMany({ where: { aplicativoId: { in: lote } } });
+    for (const lote of emLotes(novasCreds)) await tx.credencialAplicativo.createMany({ data: lote, skipDuplicates: true });
+    credenciais = novasCreds.length;
+    // Só remove dos tipos efetivamente lidos (um 403 em service principals não apaga os registrados).
+    const tipos = snapshot.tiposAplicativoLidos;
+    await tx.aplicativo.deleteMany({
+      where: { conectorId, idExterno: { notIn: snapshot.aplicativos.map((a) => a.idExterno) }, ...(tipos ? { tipo: { in: tipos } } : {}) },
+    });
+    aplicativos = snapshot.aplicativos.length;
+  }
+
+  // ── Devices (#19): substituídos, ligados às contas por id ou login ─────────
+  let dispositivos = 0;
+  if (snapshot.dispositivos) {
+    const idsDisp: string[] = [];
+    const novosVinculos: Prisma.DispositivoContaCreateManyInput[] = [];
+    for (const d of snapshot.dispositivos) {
+      const dadosDisp = {
+        nome: d.nome,
+        sistema: d.sistema,
+        versaoSistema: d.versaoSistema,
+        origem: d.origem,
+        vinculo: d.vinculo,
+        conformidade: d.conformidade,
+        gerenciado: d.gerenciado,
+        criptografado: d.criptografado,
+        habilitado: d.habilitado,
+        ultimoContatoEm: d.ultimoContatoEm,
+        coletadoEm: agora,
+      };
+      const disp = await tx.dispositivo.upsert({
+        where: { conectorId_idExterno: { conectorId, idExterno: d.idExterno } },
+        create: { organizacaoId, conectorId, idExterno: d.idExterno, ...dadosDisp },
+        update: dadosDisp,
+        select: { id: true },
+      });
+      idsDisp.push(disp.id);
+      const contasDoDevice = new Set(d.contas.map((ref) => idConta.get(ref) ?? idPorLogin.get(ref.toLowerCase())).filter((id): id is string => Boolean(id)));
+      for (const contaId of contasDoDevice) novosVinculos.push({ organizacaoId, dispositivoId: disp.id, contaId });
+    }
+    for (const lote of emLotes(idsDisp)) await tx.dispositivoConta.deleteMany({ where: { dispositivoId: { in: lote } } });
+    for (const lote of emLotes(novosVinculos)) await tx.dispositivoConta.createMany({ data: lote, skipDuplicates: true });
+    const origens = snapshot.origensDispositivoLidas;
+    await tx.dispositivo.deleteMany({
+      where: { conectorId, idExterno: { notIn: snapshot.dispositivos.map((d) => d.idExterno) }, ...(origens ? { origem: { in: origens } } : {}) },
+    });
+    dispositivos = snapshot.dispositivos.length;
+  }
+
   return {
+    aplicativos,
+    credenciais,
+    dispositivos,
     contas: snapshot.contas.length,
     contasRemovidas: removidas.count,
     grupos: snapshot.grupos.length,

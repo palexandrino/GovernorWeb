@@ -15,14 +15,29 @@ export const ESCOPOS_GOOGLE = [
   "https://www.googleapis.com/auth/admin.reports.audit.readonly",
 ] as const;
 
+/**
+ * Escopos de devices (issue #19), pedidos num token SEPARADO: se o administrador ainda não
+ * autorizou esses escopos na delegação, só o inventário de devices fica de fora (vira aviso),
+ * sem derrubar a coleta de identidade.
+ */
+export const ESCOPOS_DISPOSITIVOS_GOOGLE = [
+  "https://www.googleapis.com/auth/admin.directory.device.mobile.readonly",
+  "https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly",
+] as const;
+
 const ENDPOINT = "https://oauth2.googleapis.com/token";
 
-export async function obterTokenGoogle(adminDelegado: string, credencial: CredencialGoogle, fetchImpl: typeof fetch): Promise<TokenAcesso> {
+export async function obterTokenGoogle(
+  adminDelegado: string,
+  credencial: CredencialGoogle,
+  fetchImpl: typeof fetch,
+  escopos: readonly string[] = ESCOPOS_GOOGLE,
+): Promise<TokenAcesso> {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminDelegado)) throw new ErroToken("e-mail do administrador delegado inválido");
 
   const assercao = assinarJwt(
     {},
-    corpoAssercao(credencial.emailServiceAccount, ENDPOINT, { sub: adminDelegado, scope: ESCOPOS_GOOGLE.join(" ") }),
+    corpoAssercao(credencial.emailServiceAccount, ENDPOINT, { sub: adminDelegado, scope: escopos.join(" ") }),
     credencial.chavePrivada,
     "RS256",
   );

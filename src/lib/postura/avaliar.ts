@@ -5,7 +5,7 @@
  */
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import type { Prisma } from "@/generated/prisma/client";
-import { avaliarPostura } from "./regras";
+import { avaliarPostura, avaliarRecursos } from "./regras";
 
 /** Valores de `clientAppUsed` do Entra que indicam autenticação legada (básica). */
 export const CLIENTES_LEGADOS = [
@@ -56,10 +56,35 @@ export async function recalcularPostura(
     SELECT conta_id, n FROM evento_contar_logins_legados(${[...CLIENTES_LEGADOS]}::text[], ${desde})`;
   const legadosPorConta = new Map(legados.map((l) => [l.conta_id, Number(l.n)]));
 
-  const calculadas = avaliarPostura(
-    contas.map((c) => ({ ...c, conectorTipo: c.conector.tipo, licencas: c._count.licencas, loginsLegados: legadosPorConta.get(c.id) ?? 0, conflitoUnificacao: contasEmConflito.has(c.id) })),
-    agora,
-  );
+  // Fase 1b: credenciais de aplicativos e devices (com a primeira conta ligada, para apontar a pessoa).
+  const aplicativos = await tx.aplicativo.findMany({
+    select: { id: true, conectorId: true, nome: true, tipo: true, donos: true, credenciais: { select: { idExterno: true, tipo: true, nome: true, inicio: true, fim: true } } },
+  });
+  const dispositivos = await tx.dispositivo.findMany({
+    select: {
+      id: true,
+      conectorId: true,
+      nome: true,
+      gerenciado: true,
+      habilitado: true,
+      criptografado: true,
+      conformidade: true,
+      ultimoContatoEm: true,
+      contas: { where: { conta: { removidaEm: null } }, orderBy: { contaId: "asc" }, take: 1, select: { conta: { select: { id: true, pessoaId: true } } } },
+    },
+  });
+
+  const calculadas = [
+    ...avaliarPostura(
+      contas.map((c) => ({ ...c, conectorTipo: c.conector.tipo, licencas: c._count.licencas, loginsLegados: legadosPorConta.get(c.id) ?? 0, conflitoUnificacao: contasEmConflito.has(c.id) })),
+      agora,
+    ),
+    ...avaliarRecursos(
+      aplicativos,
+      dispositivos.map(({ contas: ligadas, ...d }) => ({ ...d, contaId: ligadas[0]?.conta.id ?? null, pessoaId: ligadas[0]?.conta.pessoaId ?? null })),
+      agora,
+    ),
+  ];
 
   for (const k of calculadas) {
     await tx.constatacao.upsert({

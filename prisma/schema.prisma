@@ -91,6 +91,8 @@ model Conector {
   organizacao  Organizacao   @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
   contas       Conta[]
   grupos       Grupo[]
+  aplicativos  Aplicativo[]
+  dispositivos Dispositivo[]
   coletas      Coleta[]
   constatacoes Constatacao[]
 
@@ -145,6 +147,7 @@ model Conta {
   conector     Conector         @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
   pessoa       Pessoa?          @relation(fields: [organizacaoId, pessoaId], references: [organizacaoId, id])
   grupos       ContaGrupo[]
+  dispositivos DispositivoConta[]
   papeis       PapelAtribuido[]
   licencas     Licenca[]
   constatacoes Constatacao[]
@@ -339,4 +342,85 @@ model ColetorInstancia {
   vistoEm    DateTime @default(now()) @map("visto_em") @db.Timestamptz(6)
 
   @@map("coletor_instancia")
+}
+
+/// Registro de aplicativo ou service principal (issue #18). Só metadados.
+model Aplicativo {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId    String    @map("organizacao_id") @db.Uuid
+  conectorId       String    @map("conector_id") @db.Uuid
+  idExterno        String    @map("id_externo")
+  appId            String?   @map("app_id")
+  nome             String
+  tipo             String
+  doProprioTenant  Boolean?  @map("do_proprio_tenant")
+  habilitado       Boolean?
+  donos            String[]  @default([])
+  criadoNaOrigemEm DateTime? @map("criado_na_origem_em") @db.Timestamptz(6)
+  coletadoEm       DateTime  @default(now()) @map("coletado_em") @db.Timestamptz(6)
+
+  conector    Conector               @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  credenciais CredencialAplicativo[]
+
+  @@unique([conectorId, idExterno])
+  @@unique([organizacaoId, id])
+  @@index([organizacaoId, nome], map: "aplicativo_org_idx")
+  @@map("aplicativo")
+}
+
+/// Metadados de segredo ou certificado de um aplicativo (nunca o valor).
+model CredencialAplicativo {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  aplicativoId  String    @map("aplicativo_id") @db.Uuid
+  idExterno     String    @map("id_externo")
+  tipo          String
+  nome          String?
+  inicio        DateTime? @db.Timestamptz(6)
+  fim           DateTime? @db.Timestamptz(6)
+
+  aplicativo Aplicativo @relation(fields: [organizacaoId, aplicativoId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@unique([aplicativoId, idExterno])
+  @@index([organizacaoId, fim], map: "credencial_aplicativo_fim_idx")
+  @@map("credencial_aplicativo")
+}
+
+/// Device do inventário (issue #19). Não é MDM: só leitura.
+model Dispositivo {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId   String    @map("organizacao_id") @db.Uuid
+  conectorId      String    @map("conector_id") @db.Uuid
+  idExterno       String    @map("id_externo")
+  nome            String?
+  sistema         String?
+  versaoSistema   String?   @map("versao_sistema")
+  origem          String
+  vinculo         String?
+  conformidade    String    @default("DESCONHECIDA")
+  gerenciado      Boolean?
+  criptografado   Boolean?
+  habilitado      Boolean?
+  ultimoContatoEm DateTime? @map("ultimo_contato_em") @db.Timestamptz(6)
+  coletadoEm      DateTime  @default(now()) @map("coletado_em") @db.Timestamptz(6)
+
+  conector Conector           @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  contas   DispositivoConta[]
+
+  @@unique([conectorId, idExterno])
+  @@unique([organizacaoId, id])
+  @@map("dispositivo")
+}
+
+model DispositivoConta {
+  organizacaoId String @map("organizacao_id") @db.Uuid
+  dispositivoId String @map("dispositivo_id") @db.Uuid
+  contaId       String @map("conta_id") @db.Uuid
+
+  dispositivo Dispositivo @relation(fields: [organizacaoId, dispositivoId], references: [organizacaoId, id], onDelete: Cascade)
+  conta       Conta       @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@id([dispositivoId, contaId])
+  @@index([organizacaoId, contaId], map: "dispositivo_conta_conta_idx")
+  @@map("dispositivo_conta")
 }

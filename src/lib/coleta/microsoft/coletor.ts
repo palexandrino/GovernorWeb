@@ -5,7 +5,7 @@
  * Partes que dependem de licença (Entra ID P1/P2) ou de permissão opcional não
  * derrubam a coleta: viram aviso no resumo e o restante segue.
  */
-import { ErroPermissaoGraph, type ClienteGraph } from "./graph";
+import { ErroGraph, ErroPermissaoGraph, type ClienteGraph } from "./graph";
 import {
   data,
   emailOuNulo,
@@ -18,6 +18,10 @@ import {
   type PapelColetado,
   type Snapshot,
   type TipoGrupo,
+  type AplicativoColetado,
+  type CredencialColetada,
+  type DispositivoColetado,
+  type OrigemDispositivo,
 } from "../tipos";
 
 /**
@@ -100,8 +104,232 @@ function tipoGrupo(g: { groupTypes?: string[]; securityEnabled?: boolean; mailEn
 export interface OpcoesColetaMicrosoft {
   /** Início da janela de eventos (logins e auditoria). */
   eventosDesde: Date;
+  /** Tenant monitorado: separa apps do próprio tenant dos apps de terceiros. */
+  tenantId?: string;
   /** Limite de grupos cujos membros são lidos (uma chamada por grupo). */
   maxGruposComMembros?: number;
+}
+
+// ─── Aplicativos e credenciais (issue #18) ─────────────────────────────────────
+// Só metadados: o Graph não devolve o valor de segredos, e o campo "key" dos
+// certificados nunca é pedido nem lido.
+type CredencialGraph = { keyId?: string; displayName?: string; startDateTime?: string; endDateTime?: string };
+type DonoGraph = { id?: string; userPrincipalName?: string; displayName?: string };
+type AplicativoGraph = {
+  id: string;
+  appId?: string;
+  displayName?: string;
+  createdDateTime?: string;
+  passwordCredentials?: CredencialGraph[];
+  keyCredentials?: CredencialGraph[];
+  owners?: DonoGraph[];
+};
+type ServicePrincipalGraph = AplicativoGraph & { servicePrincipalType?: string; accountEnabled?: boolean; appOwnerOrganizationId?: string };
+
+function credenciais(a: AplicativoGraph): CredencialColetada[] {
+  const mapear = (lista: CredencialGraph[] | undefined, tipo: CredencialColetada["tipo"]) =>
+    (lista ?? [])
+      .filter((c) => typeof c.keyId === "string")
+      .slice(0, 100)
+      .map((c) => ({ idExterno: (c.keyId as string).slice(0, 255), tipo, nome: texto(c.displayName, 300), inicio: data(c.startDateTime), fim: data(c.endDateTime) }));
+  return [...mapear(a.passwordCredentials, "SEGREDO"), ...mapear(a.keyCredentials, "CERTIFICADO")];
+}
+
+function donos(lista: DonoGraph[] | undefined): string[] {
+  return (lista ?? [])
+    .map((d) => texto(d.userPrincipalName, 320)?.toLowerCase() ?? texto(d.displayName, 300))
+    .filter((d): d is string => Boolean(d))
+    .slice(0, 50);
+}
+
+const CREDENCIAIS = "passwordCredentials,keyCredentials";
+
+async function coletarAplicativos(
+  graph: ClienteGraph,
+  avisos: string[],
+  tenantId: string | undefined,
+): Promise<{ itens: AplicativoColetado[]; lidos: AplicativoColetado["tipo"][] } | undefined> {
+  const registros = await opcional(
+    avisos,
+    "aplicativos registrados",
+    () =>
+      graph.listar<AplicativoGraph>(
+        `/v1.0/applications?$select=id,appId,displayName,createdDateTime,${CREDENCIAIS}&$expand=owners($select=id,userPrincipalName,displayName)&$top=999`,
+        "aplicativos",
+      ),
+    null,
+  );
+  const principais = await opcional(
+    avisos,
+    "service principals",
+    () =>
+      graph.listar<ServicePrincipalGraph>(
+        `/v1.0/servicePrincipals?$select=id,appId,displayName,servicePrincipalType,accountEnabled,appOwnerOrganizationId,${CREDENCIAIS}&$top=999`,
+        "service principals",
+      ),
+    null,
+  );
+  // null = sem permissão: aquela parte não foi lida e não pode apagar nada do que já está salvo.
+  if (!registros && !principais) return undefined;
+
+  const apps: AplicativoColetado[] = (registros ?? []).map((a) => ({
+    idExterno: a.id.slice(0, 255),
+    appId: texto(a.appId, 100),
+    nome: texto(a.displayName, 300) ?? a.id,
+    tipo: "REGISTRO",
+    doProprioTenant: true,
+    habilitado: null,
+    donos: donos(a.owners),
+    criadoNaOrigemEm: data(a.createdDateTime),
+    credenciais: credenciais(a),
+  }));
+  // Service principals: só os que têm credencial própria (os nativos da Microsoft e as
+  // identidades gerenciadas, cuja chave o Azure gira sozinho, ficam de fora).
+  for (const sp of principais ?? []) {
+    if (sp.servicePrincipalType === "ManagedIdentity") continue;
+    const cred = credenciais(sp);
+    if (cred.length === 0) continue;
+    apps.push({
+      idExterno: sp.id.slice(0, 255),
+      appId: texto(sp.appId, 100),
+      nome: texto(sp.displayName, 300) ?? sp.id,
+      tipo: "SERVICE_PRINCIPAL",
+      doProprioTenant: tenantId && sp.appOwnerOrganizationId ? sp.appOwnerOrganizationId.toLowerCase() === tenantId.toLowerCase() : null,
+      habilitado: typeof sp.accountEnabled === "boolean" ? sp.accountEnabled : null,
+      donos: [],
+      criadoNaOrigemEm: null,
+      credenciais: cred,
+    });
+  }
+  const lidos: AplicativoColetado["tipo"][] = [];
+  if (registros) lidos.push("REGISTRO");
+  if (principais) lidos.push("SERVICE_PRINCIPAL");
+  return { itens: apps, lidos };
+}
+
+// ─── Devices (issue #19) ───────────────────────────────────────────────────────
+type DeviceGraph = {
+  id: string;
+  deviceId?: string;
+  displayName?: string;
+  operatingSystem?: string;
+  operatingSystemVersion?: string;
+  trustType?: string;
+  isCompliant?: boolean | null;
+  isManaged?: boolean | null;
+  accountEnabled?: boolean;
+  approximateLastSignInDateTime?: string;
+  registeredOwners?: { id?: string }[];
+};
+type ManagedDeviceGraph = {
+  id: string;
+  deviceName?: string;
+  operatingSystem?: string;
+  osVersion?: string;
+  complianceState?: string;
+  isEncrypted?: boolean;
+  lastSyncDateTime?: string;
+  userId?: string;
+  azureADDeviceId?: string;
+};
+
+const VINCULO = new Map([
+  ["AzureAd", "Ingressado no Entra"],
+  ["ServerAd", "Híbrido (AD e Entra)"],
+  ["Workplace", "Registrado (pessoal)"],
+]);
+
+function conformidade(c: boolean | null | undefined): DispositivoColetado["conformidade"] {
+  return c === true ? "CONFORME" : c === false ? "NAO_CONFORME" : "DESCONHECIDA";
+}
+
+async function coletarDispositivos(
+  graph: ClienteGraph,
+  avisos: string[],
+): Promise<{ itens: DispositivoColetado[]; lidas: OrigemDispositivo[] } | undefined> {
+  const entra = await opcional(
+    avisos,
+    "devices do Entra",
+    () =>
+      graph.listar<DeviceGraph>(
+        "/v1.0/devices?$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isCompliant,isManaged,accountEnabled,approximateLastSignInDateTime&$expand=registeredOwners($select=id)&$top=999",
+        "devices",
+      ),
+    null,
+  );
+  // Sem o Entra não há base para o inventário: mantém o que já está salvo.
+  if (!entra) return undefined;
+  // Intune é opcional (licença e permissão próprias): sem ele, o inventário fica só com o Entra.
+  // Tenant sem Intune costuma responder 400 ("not applicable to target tenant"): também é opcional.
+  const intune = await opcional(
+    avisos,
+    "devices do Intune",
+    () =>
+      lerIntune().catch((erro: unknown) => {
+        if (erro instanceof ErroGraph && (erro.status === 400 || erro.status === 404)) throw new ErroPermissaoGraph("devices do Intune", erro.status);
+        throw erro;
+      }),
+    null,
+  );
+  function lerIntune() {
+    return (
+      graph.listar<ManagedDeviceGraph>(
+        "/v1.0/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,osVersion,complianceState,isEncrypted,lastSyncDateTime,userId,azureADDeviceId&$top=999",
+        "devices do Intune",
+      )
+    );
+  }
+
+  const porDeviceId = new Map<string, DispositivoColetado>();
+  const lista: DispositivoColetado[] = entra.map((d) => {
+    const disp: DispositivoColetado = {
+      idExterno: d.id.slice(0, 255),
+      nome: texto(d.displayName, 300),
+      sistema: texto(d.operatingSystem, 100),
+      versaoSistema: texto(d.operatingSystemVersion, 100),
+      origem: "ENTRA",
+      vinculo: (d.trustType ? VINCULO.get(d.trustType) : undefined) ?? texto(d.trustType, 60),
+      conformidade: conformidade(d.isCompliant),
+      gerenciado: typeof d.isManaged === "boolean" ? d.isManaged : null,
+      // Criptografia só vem do Intune; sem ele lido, undefined preserva o valor já salvo.
+      criptografado: undefined,
+      habilitado: typeof d.accountEnabled === "boolean" ? d.accountEnabled : null,
+      ultimoContatoEm: data(d.approximateLastSignInDateTime),
+      contas: (d.registeredOwners ?? []).map((o) => o.id).filter((id): id is string => typeof id === "string").slice(0, 20),
+    };
+    if (d.deviceId) porDeviceId.set(d.deviceId.toLowerCase(), disp);
+    return disp;
+  });
+
+  for (const m of intune ?? []) {
+    const conforme = m.complianceState === "compliant" ? true : m.complianceState === "noncompliant" ? false : null;
+    const doEntra = m.azureADDeviceId ? porDeviceId.get(m.azureADDeviceId.toLowerCase()) : undefined;
+    if (doEntra) {
+      // Mesmo aparelho: o Intune completa o registro do Entra (criptografia, conformidade, último contato).
+      doEntra.criptografado = typeof m.isEncrypted === "boolean" ? m.isEncrypted : null;
+      if (conforme !== null) doEntra.conformidade = conformidade(conforme);
+      doEntra.gerenciado = true;
+      doEntra.ultimoContatoEm = maisRecente(doEntra.ultimoContatoEm, data(m.lastSyncDateTime));
+      if (m.userId && !doEntra.contas.includes(m.userId)) doEntra.contas.push(m.userId);
+      continue;
+    }
+    lista.push({
+      idExterno: `intune:${m.id}`.slice(0, 255),
+      nome: texto(m.deviceName, 300),
+      sistema: texto(m.operatingSystem, 100),
+      versaoSistema: texto(m.osVersion, 100),
+      origem: "INTUNE",
+      vinculo: "Gerenciado pelo Intune",
+      conformidade: conformidade(conforme),
+      gerenciado: true,
+      criptografado: typeof m.isEncrypted === "boolean" ? m.isEncrypted : null,
+      habilitado: null,
+      ultimoContatoEm: data(m.lastSyncDateTime),
+      contas: m.userId ? [m.userId] : [],
+    });
+  }
+  if (!intune) avisos.push("devices do Intune: criptografia e conformidade detalhada não atualizadas nesta coleta");
+  return { itens: lista, lidas: intune ? ["ENTRA", "INTUNE"] : ["ENTRA"] };
 }
 
 export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColetaMicrosoft): Promise<Snapshot> {
@@ -316,5 +544,19 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
     });
   }
 
-  return { contas, grupos, papeis, licencas, eventos, avisos };
+  const aplicativos = await coletarAplicativos(graph, avisos, opcoes.tenantId);
+  const dispositivos = await coletarDispositivos(graph, avisos);
+
+  return {
+    contas,
+    grupos,
+    papeis,
+    licencas,
+    eventos,
+    aplicativos: aplicativos?.itens,
+    tiposAplicativoLidos: aplicativos?.lidos,
+    dispositivos: dispositivos?.itens,
+    origensDispositivoLidas: dispositivos?.lidas,
+    avisos,
+  };
 }

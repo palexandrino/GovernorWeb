@@ -33,16 +33,18 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure).
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa.
 
 ## ✨ Destaques
 
 | Recurso | O que entrega |
 | --- | --- |
 | 👁️ **Somente leitura por desenho** | Permissões só de leitura em cada tenant e um cliente HTTP único com allowlist fechada de host, método, caminho e cabeçalhos. Um teste tenta escrever por cada conector e exige que falhe. |
-| 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID e Google Workspace (por matrícula ou e-mail, com vínculo manual), com contas, grupos, roles ativas e elegíveis no PIM, MFA e licenças. AD, Azure DevOps e devices na Fase 1b. |
+| 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID e Google Workspace (por matrícula ou e-mail, com vínculo manual), com contas, grupos, roles ativas e elegíveis no PIM, MFA, licenças e devices. AD e Azure DevOps no restante da Fase 1b. |
 | 🕓 **Timeline de atividade** | Logins e auditoria do Entra e atividade de login e do console do Google numa linha do tempo por pessoa, normalizada em OCSF. Busca por IP, país, aplicativo, período e por eventos feitos pela pessoa ou sobre ela, exportação CSV/JSON com os mesmos filtros e retenção própria. |
-| 🛡️ **Postura de identidade** | 12 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conflito de unificação, licença em conta desabilitada. |
+| 🛡️ **Postura de identidade** | 19 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conflito de unificação, licença em conta desabilitada, credencial de aplicativo vencida ou vencendo, segredo com validade longa, aplicativo sem dono, device sem criptografia, fora de conformidade ou sem contato. |
+| 🔑 **Credenciais de aplicativos** | Registros de aplicativo e service principals com segredo ou certificado, com vencimento e dono. Só metadados: o valor da credencial nunca é lido. *(v0.2.0-alpha.1)* |
+| 💻 **Devices da pessoa** | Entra ID, Intune (opcional) e Google (móvel e ChromeOS) ligados à pessoa pelas contas, com conformidade, criptografia e último contato. Não é MDM. *(v0.2.0-alpha.1)* |
 | 📡 **Operação visível** | Heartbeat do coletor, alerta de lacuna quando uma fonte fica sem coleta perto da retenção da origem, histórico completo por conector e teste de acesso que valida o consentimento sem coletar. |
 | 🧹 **Contas órfãs** | Pessoa desabilitada (ou removida) numa fonte e ainda ativa em outra. Crítica quando a conta que sobrou é privilegiada. |
 | 🏢 **Multi-tenant de verdade** | Organização → tenants e domínios → subscriptions, numa visão só, com isolamento por Row-Level Security no banco. |
@@ -69,6 +71,16 @@ Todas as contas da pessoa em cada fonte, com situação e MFA, roles ativas e el
 Constatações agrupadas por regra, com a referência de mercado e a recomendação. Somem sozinhas quando o problema é corrigido na fonte e ficam no histórico como resolvidas.
 
 <img src="docs/screenshots/10-postura.png" alt="Postura de identidade com admin sem MFA, conta órfã, contas inativas e role permanente" width="100%">
+
+### Aplicativos e credenciais
+Registros de aplicativo e service principals com segredo ou certificado, filtráveis por vencidas e por vencimento em 30 dias, com os donos. Só metadados (tipo, nome, início e fim).
+
+<img src="docs/screenshots/14-aplicativos.png" alt="Aplicativos com credenciais vencidas, vencendo e válidas, e aplicativo sem dono" width="100%">
+
+### Devices
+Inventário só leitura do Entra ID, do Intune e do Google, com a pessoa de cada aparelho, conformidade, criptografia e último contato. Filtros por risco e por device sem pessoa; a mesma tabela aparece na Pessoa 360.
+
+<img src="docs/screenshots/15-dispositivos.png" alt="Lista de devices com conformidade, criptografia e pessoa vinculada" width="100%">
 
 <details>
 <summary><b>Pessoas, conectores e configurações</b></summary>
@@ -354,8 +366,9 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [ ] **Coleta agendada** por conector (o teste de acesso já existe desde a v0.1.1).
 - [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
-- [ ] **Certificados e segredos:** só metadados, com alerta de vencimento.
-- [ ] **Devices da pessoa:** AD, Entra, Intune (opcional) e Google, sem MDM.
+- [x] **Certificados e segredos** (v0.2.0-alpha.1): só metadados, com alerta de vencimento, segredo de validade longa e aplicativo sem dono.
+- [x] **Devices da pessoa** (v0.2.0-alpha.1): Entra, Intune (opcional) e Google, sem MDM. Os computadores do AD local entram com o coletor on-premises.
+- [x] **Guia de onboarding** ([docs/onboarding.md](docs/onboarding.md)) para conectar um tenant de laboratório passo a passo.
 - [ ] **Azure DevOps:** usuários, grupos, nível de acesso e auditoria.
 
 ### 🚨 Fase 1c — Detecção e resposta (v0.3)
