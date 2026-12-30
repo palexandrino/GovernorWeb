@@ -118,12 +118,18 @@ jobs:
       - name: Compila os templates Bicep (Container Apps, Web App e migração)
         run: |
           for arquivo in infra/azure/*.bicep; do
-            az bicep build --file "$arquivo" --stdout > /dev/null
+            az bicep build --file "$arquivo" --outfile "$RUNNER_TEMP/$(basename "$arquivo" .bicep).json"
           done
-      - name: Constrói as imagens (aplicação e migração)
+      - name: Regras de acesso a segredos na infra (web sem chaves dos tenants, coletor sem ingress)
+        run: |
+          node scripts/verificar-infra.mjs "$RUNNER_TEMP/containerapps.json" "$RUNNER_TEMP/webapp.json"
+          # Testa o próprio verificador: violações conhecidas aplicadas ao template real precisam ser pegas.
+          node scripts/verificar-infra-mutacoes.mjs "$RUNNER_TEMP/containerapps.json"
+      - name: Constrói as imagens (aplicação, migração e coletor)
         run: |
           docker build -t governorweb:ci .
           docker build --target migracao -t governorweb-migracao:ci .
+          docker build --target coletor -t governorweb-coletor:ci .
       - name: Varredura da imagem da aplicação
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -135,6 +141,13 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: governorweb-migracao:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: Varredura da imagem do coletor
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: governorweb-coletor:ci
           severity: HIGH,CRITICAL
           exit-code: "1"
           ignore-unfixed: true
