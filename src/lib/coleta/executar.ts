@@ -1,0 +1,178 @@
+/**
+ * Execução de uma coleta: lê a fonte, grava o snapshot, unifica pessoas,
+ * recalcula a postura e aplica a retenção da timeline.
+ *
+ * A leitura da fonte (rede, pode demorar) fica FORA da transação; a gravação é
+ * uma transação única por coleta, presa à organização (RLS).
+ */
+import "server-only";
+import { comOrganizacao } from "@/lib/db/prisma";
+import { registrarAuditoria } from "@/lib/auditoria";
+import { log } from "@/lib/log";
+import { fetchSomenteLeitura } from "./http-somente-leitura";
+import { ErroRequisicaoBloqueada } from "./politica-leitura";
+import { credencialGoogle, credencialMicrosoft, ErroCredencial } from "./credenciais";
+import { ErroToken, obterTokenGraph, type TokenAcesso } from "./microsoft/token";
+import { criarClienteGraph, ErroGraph, ErroPermissaoGraph } from "./microsoft/graph";
+import { coletarMicrosoft } from "./microsoft/coletor";
+import { obterTokenGoogle } from "./google/token";
+import { coletarGoogle, criarClienteGoogle, ErroGoogle, ErroPermissaoGoogle } from "./google/coletor";
+import { persistirSnapshot } from "@/lib/identidade/persistir";
+import { unificarPessoas } from "@/lib/identidade/unificar";
+import { recalcularPostura } from "@/lib/postura/avaliar";
+import type { Snapshot } from "./tipos";
+
+export interface Coleta {
+  coletaId: string;
+  organizacaoId: string;
+  conectorId: string;
+  operadorId: string;
+  /** Tentativa entregue pela fila; o encerramento só grava se ela ainda for a vigente. */
+  tentativa: number;
+}
+
+/** A coleta voltou para a fila e outro processo a assumiu: este não grava nada. */
+export class ErroColetaReassumida extends Error {
+  constructor() {
+    super("coleta reassumida por outro processo");
+    this.name = "ErroColetaReassumida";
+  }
+}
+
+export interface Dependencias {
+  fetchImpl: typeof fetch;
+  agora: () => Date;
+}
+
+const padrao: Dependencias = { fetchImpl: fetchSomenteLeitura, agora: () => new Date() };
+
+const ERROS_CONHECIDOS = [ErroToken, ErroCredencial, ErroRequisicaoBloqueada, ErroGraph, ErroPermissaoGraph, ErroGoogle, ErroPermissaoGoogle];
+
+/** Mensagem segura para guardar e mostrar: só textos produzidos pelo próprio GovernorWeb. */
+export function mensagemSegura(erro: unknown): string {
+  if (ERROS_CONHECIDOS.some((Classe) => erro instanceof Classe)) return (erro as Error).message.slice(0, 500);
+  return "erro interno na coleta (detalhes no log da aplicação)";
+}
+
+/** Janela de eventos: desde a última coleta (com 1 hora de sobreposição) ou os últimos 7 dias; no máximo 30. */
+export function inicioDaJanela(ultimaColetaEm: Date | null, agora: Date): Date {
+  const limite = agora.getTime() - 30 * 86_400_000;
+  const base = ultimaColetaEm ? ultimaColetaEm.getTime() - 3_600_000 : agora.getTime() - 7 * 86_400_000;
+  return new Date(Math.max(base, limite));
+}
+
+function tokenEmCache(obter: () => Promise<TokenAcesso>): () => Promise<string> {
+  let atual: TokenAcesso | null = null;
+  return async () => {
+    if (!atual || atual.expiraEm - Date.now() < 5 * 60_000) atual = await obter();
+    return atual.valor;
+  };
+}
+
+async function lerFonte(
+  conector: { tipo: string; identificadorExterno: string; configuracao: unknown; ultimaColetaEm: Date | null },
+  deps: Dependencias,
+): Promise<Snapshot> {
+  const eventosDesde = inicioDaJanela(conector.ultimaColetaEm, deps.agora());
+  if (conector.tipo === "MICROSOFT") {
+    const credencial = credencialMicrosoft();
+    const token = tokenEmCache(() => obterTokenGraph(conector.identificadorExterno, credencial, deps.fetchImpl));
+    return coletarMicrosoft(criarClienteGraph({ token, fetchImpl: deps.fetchImpl }), { eventosDesde });
+  }
+  if (conector.tipo === "GOOGLE") {
+    const admin = (conector.configuracao as { adminDelegado?: unknown } | null)?.adminDelegado;
+    if (typeof admin !== "string") throw new ErroCredencial("conector Google sem o e-mail do administrador delegado");
+    const credencial = credencialGoogle();
+    const token = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl));
+    return coletarGoogle(criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }), { eventosDesde });
+  }
+  throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
+}
+
+type Tx = Parameters<Parameters<typeof comOrganizacao>[1]>[0];
+
+async function garantirVigente(tx: Tx, coleta: Coleta) {
+  const vigente = await tx.coleta.count({ where: { id: coleta.coletaId, estado: "EXECUTANDO", tentativas: coleta.tentativa } });
+  if (vigente === 0) throw new ErroColetaReassumida();
+}
+
+/** Encerra só se esta tentativa ainda for a vigente (senão desfaz a transação inteira). */
+async function encerrar(tx: Tx, coleta: Coleta, data: { estado: "CONCLUIDA" | "FALHOU"; concluidaEm: Date; resumo?: object; erro: string | null }) {
+  const r = await tx.coleta.updateMany({ where: { id: coleta.coletaId, estado: "EXECUTANDO", tentativas: coleta.tentativa }, data });
+  if (r.count === 0) throw new ErroColetaReassumida();
+}
+
+export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao): Promise<"CONCLUIDA" | "FALHOU"> {
+  const ctx = { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId };
+  const inicio = Date.now();
+  try {
+    const conector = await comOrganizacao(ctx, (tx) =>
+      tx.conector.findUniqueOrThrow({
+        where: { id: coleta.conectorId },
+        select: { tipo: true, identificadorExterno: true, configuracao: true, ultimaColetaEm: true },
+      }),
+    );
+    const snapshot = await lerFonte(conector, deps);
+
+    await comOrganizacao(
+      ctx,
+      async (tx) => {
+        // Uma gravação por conector por vez, mesmo com dois processos na mesma coleta.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${coleta.conectorId}, 0))`;
+        await garantirVigente(tx, coleta);
+        const agora = deps.agora();
+        const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora);
+        const { conflitos, ...unificacao } = await unificarPessoas(tx, coleta.organizacaoId);
+        const postura = await recalcularPostura(tx, coleta.organizacaoId, agora, new Set(conflitos));
+        const [{ apagados } = { apagados: 0n }] = await tx.$queryRaw<{ apagados: bigint }[]>`SELECT evento_aplicar_retencao() AS apagados`;
+        const resumo = {
+          ...gravado,
+          ...unificacao,
+          conflitosUnificacao: conflitos.length,
+          constatacoesAbertas: postura.abertas,
+          constatacoesResolvidas: postura.resolvidas,
+          eventosExpirados: Number(apagados),
+          duracaoSegundos: Math.round((Date.now() - inicio) / 1000),
+          avisos: snapshot.avisos.slice(0, 10).join("; ").slice(0, 1000),
+        };
+        await encerrar(tx, coleta, { estado: "CONCLUIDA", concluidaEm: agora, resumo, erro: null });
+        await tx.conector.update({ where: { id: coleta.conectorId }, data: { estado: "ATIVO", ultimaColetaEm: agora, ultimoErro: null } });
+        await registrarAuditoria(tx, {
+          organizacaoId: coleta.organizacaoId,
+          operadorId: coleta.operadorId,
+          acao: "COLETA_CONCLUIDA",
+          alvoTipo: "conector",
+          alvoId: coleta.conectorId,
+          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas },
+        });
+      },
+      { timeoutMs: 300_000 },
+    );
+    log.info("coleta concluída", { coletaId: coleta.coletaId, conectorId: coleta.conectorId });
+    return "CONCLUIDA";
+  } catch (erro) {
+    if (erro instanceof ErroColetaReassumida) {
+      log.aviso("coleta reassumida por outro processo; resultado descartado", { coletaId: coleta.coletaId });
+      return "FALHOU";
+    }
+    const mensagem = mensagemSegura(erro);
+    log.erro("coleta falhou", { coletaId: coleta.coletaId, erro: erro instanceof Error ? erro.name : "desconhecido", mensagem });
+    try {
+      await comOrganizacao(ctx, async (tx) => {
+        await encerrar(tx, coleta, { estado: "FALHOU", concluidaEm: deps.agora(), erro: mensagem });
+        await tx.conector.update({ where: { id: coleta.conectorId }, data: { estado: "ERRO", ultimoErro: mensagem } });
+        await registrarAuditoria(tx, {
+          organizacaoId: coleta.organizacaoId,
+          operadorId: coleta.operadorId,
+          acao: "COLETA_FALHOU",
+          alvoTipo: "conector",
+          alvoId: coleta.conectorId,
+          detalhes: { erro: mensagem },
+        });
+      });
+    } catch (erroRegistro) {
+      log.erro("falha ao registrar coleta com erro", { coletaId: coleta.coletaId, erro: erroRegistro instanceof Error ? erroRegistro.name : "desconhecido" });
+    }
+    return "FALHOU";
+  }
+}

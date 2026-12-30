@@ -17,11 +17,14 @@ model Organizacao {
   id       String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   nome     String
   criadaEm DateTime @default(now()) @map("criada_em") @db.Timestamptz(6)
+  retencaoEventosDias Int @default(180) @map("retencao_eventos_dias")
 
-  membros     Membro[]
-  conectores  Conector[]
-  pessoas     Pessoa[]
-  auditorias  RegistroAuditoria[]
+  membros      Membro[]
+  conectores   Conector[]
+  pessoas      Pessoa[]
+  auditorias   RegistroAuditoria[]
+  eventos      Evento[]
+  constatacoes Constatacao[]
 
   @@map("organizacao")
 }
@@ -62,6 +65,7 @@ model Membro {
   organizacaoId String   @map("organizacao_id") @db.Uuid
   operadorId    String   @map("operador_id") @db.Uuid
   papel         String
+  acessoTimeline Boolean @default(false) @map("acesso_timeline")
   criadoEm      DateTime @default(now()) @map("criado_em") @db.Timestamptz(6)
 
   organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
@@ -81,9 +85,14 @@ model Conector {
   estado               String    @default("PENDENTE")
   ultimaColetaEm       DateTime? @map("ultima_coleta_em") @db.Timestamptz(6)
   criadoEm             DateTime  @default(now()) @map("criado_em") @db.Timestamptz(6)
+  configuracao         Json      @default("{}")
+  ultimoErro           String?   @map("ultimo_erro")
 
-  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
-  contas      Conta[]
+  organizacao  Organizacao   @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  contas       Conta[]
+  grupos       Grupo[]
+  coletas      Coleta[]
+  constatacoes Constatacao[]
 
   @@unique([organizacaoId, tipo, identificadorExterno])
   @@unique([organizacaoId, id])
@@ -100,8 +109,9 @@ model Pessoa {
   criadaEm       DateTime @default(now()) @map("criada_em") @db.Timestamptz(6)
   atualizadaEm   DateTime @default(now()) @map("atualizada_em") @db.Timestamptz(6)
 
-  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
-  contas      Conta[]
+  organizacao  Organizacao   @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  contas       Conta[]
+  constatacoes Constatacao[]
 
   @@unique([organizacaoId, id])
   @@index([organizacaoId, emailPrincipal], map: "pessoa_email_idx")
@@ -121,12 +131,28 @@ model Conta {
   ultimoLoginEm DateTime? @map("ultimo_login_em") @db.Timestamptz(6)
   dados         Json      @default("{}")
   coletadaEm    DateTime  @default(now()) @map("coletada_em") @db.Timestamptz(6)
+  email                 String?
+  matricula             String?
+  departamento          String?
+  cargo                 String?
+  criadaNaOrigemEm      DateTime? @map("criada_na_origem_em") @db.Timestamptz(6)
+  mfaRegistrado         Boolean?  @map("mfa_registrado")
+  mfaResistentePhishing Boolean?  @map("mfa_resistente_phishing")
+  mfaMetodos            String[]  @default([]) @map("mfa_metodos")
+  pessoaFixada          Boolean   @default(false) @map("pessoa_fixada")
+  removidaEm            DateTime? @map("removida_em") @db.Timestamptz(6)
 
-  conector Conector @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
-  pessoa   Pessoa?  @relation(fields: [organizacaoId, pessoaId], references: [organizacaoId, id])
+  conector     Conector         @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  pessoa       Pessoa?          @relation(fields: [organizacaoId, pessoaId], references: [organizacaoId, id])
+  grupos       ContaGrupo[]
+  papeis       PapelAtribuido[]
+  licencas     Licenca[]
+  constatacoes Constatacao[]
 
   @@unique([conectorId, idExterno])
+  @@unique([organizacaoId, id], map: "conta_org_id_unico")
   @@index([organizacaoId, pessoaId], map: "conta_pessoa_idx")
+  @@index([organizacaoId, email], map: "conta_email_idx")
   @@map("conta")
 }
 
@@ -166,4 +192,139 @@ model EventoSeguranca {
 
   @@index([operadorId, criadoEm], map: "evento_seguranca_operador_idx")
   @@map("evento_seguranca")
+}
+
+model Grupo {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  conectorId    String   @map("conector_id") @db.Uuid
+  idExterno     String   @map("id_externo")
+  nome          String
+  email         String?
+  tipo          String
+  dados         Json     @default("{}")
+  coletadoEm    DateTime @default(now()) @map("coletado_em") @db.Timestamptz(6)
+
+  conector Conector     @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  membros  ContaGrupo[]
+
+  @@unique([conectorId, idExterno])
+  @@unique([organizacaoId, id])
+  @@map("grupo")
+}
+
+model ContaGrupo {
+  organizacaoId String @map("organizacao_id") @db.Uuid
+  contaId       String @map("conta_id") @db.Uuid
+  grupoId       String @map("grupo_id") @db.Uuid
+
+  conta Conta @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+  grupo Grupo @relation(fields: [organizacaoId, grupoId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@id([contaId, grupoId])
+  @@index([organizacaoId, grupoId], map: "conta_grupo_grupo_idx")
+  @@map("conta_grupo")
+}
+
+model PapelAtribuido {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId  String    @map("organizacao_id") @db.Uuid
+  contaId        String    @map("conta_id") @db.Uuid
+  papelIdExterno String    @map("papel_id_externo")
+  papelNome      String    @map("papel_nome")
+  escopo         String    @default("/")
+  atribuicao     String
+  privilegiado   Boolean   @default(false)
+  terminaEm      DateTime? @map("termina_em") @db.Timestamptz(6)
+  coletadoEm     DateTime  @default(now()) @map("coletado_em") @db.Timestamptz(6)
+
+  conta Conta @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@unique([contaId, papelIdExterno, escopo, atribuicao])
+  @@index([organizacaoId, privilegiado], map: "papel_atribuido_org_idx")
+  @@map("papel_atribuido")
+}
+
+model Licenca {
+  organizacaoId String @map("organizacao_id") @db.Uuid
+  contaId       String @map("conta_id") @db.Uuid
+  skuId         String @map("sku_id")
+  skuNome       String @map("sku_nome")
+
+  conta Conta @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@id([contaId, skuId])
+  @@map("licenca")
+}
+
+/// Timeline (OCSF), particionada por mês. Leitura exige permissão de timeline (RLS).
+model Evento {
+  id            String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  conectorId    String   @map("conector_id") @db.Uuid
+  contaId       String?  @map("conta_id") @db.Uuid
+  idExterno     String   @map("id_externo")
+  ocorridoEm    DateTime @map("ocorrido_em") @db.Timestamptz(6)
+  classeUid     Int      @map("classe_uid")
+  atividade     String
+  resultado     String
+  atorLogin     String?  @map("ator_login")
+  alvo          String?
+  ip            String?  @db.Inet
+  pais          String?
+  cidade        String?
+  aplicativo    String?
+  fonte         String
+  detalhes      Json     @default("{}")
+  coletadoEm    DateTime @default(now()) @map("coletado_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+
+  @@id([id, ocorridoEm])
+  @@unique([conectorId, idExterno, ocorridoEm])
+  @@index([organizacaoId, contaId, ocorridoEm(sort: Desc)], map: "evento_conta_idx")
+  @@map("evento")
+}
+
+model Coleta {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  conectorId    String    @map("conector_id") @db.Uuid
+  solicitadaPor String    @map("solicitada_por") @db.Uuid
+  estado        String    @default("PENDENTE")
+  criadaEm      DateTime  @default(now()) @map("criada_em") @db.Timestamptz(6)
+  iniciadaEm    DateTime? @map("iniciada_em") @db.Timestamptz(6)
+  concluidaEm   DateTime? @map("concluida_em") @db.Timestamptz(6)
+  tentativas    Int       @default(0)
+  resumo        Json      @default("{}")
+  erro          String?
+
+  conector Conector @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@index([organizacaoId, conectorId, criadaEm(sort: Desc)], map: "coleta_conector_idx")
+  @@map("coleta")
+}
+
+model Constatacao {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  regra         String
+  chave         String
+  severidade    String
+  titulo        String
+  pessoaId      String?   @map("pessoa_id") @db.Uuid
+  contaId       String?   @map("conta_id") @db.Uuid
+  conectorId    String?   @map("conector_id") @db.Uuid
+  detalhes      Json      @default("{}")
+  primeiraVezEm DateTime  @default(now()) @map("primeira_vez_em") @db.Timestamptz(6)
+  ultimaVezEm   DateTime  @default(now()) @map("ultima_vez_em") @db.Timestamptz(6)
+  resolvidaEm   DateTime? @map("resolvida_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  pessoa      Pessoa?     @relation(fields: [organizacaoId, pessoaId], references: [organizacaoId, id], onDelete: Cascade)
+  conta       Conta?      @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+  conector    Conector?   @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@unique([organizacaoId, regra, chave])
+  @@map("constatacao")
 }

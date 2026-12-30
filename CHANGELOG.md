@@ -6,6 +6,23 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.1.0] — 2026-12-30 — Fase 1a: identidade e atividade
+
+### Adicionado
+- **Conector Microsoft (Entra ID e M365):** token por certificado (client assertion PS256, sem client secret) e coleta pelo Graph de usuários, convidados, grupos e membros, roles do diretório (ativas e elegíveis no PIM), registro de MFA (incluindo métodos resistentes a phishing), licenças, logins e auditoria do diretório. Partes que dependem de licença P1/P2 viram aviso, sem derrubar a coleta.
+- **Conector Google Workspace:** service account com delegação em todo o domínio e só escopos `.readonly`; usuários, 2SV, grupos, roles de administrador e atividade de login e do console.
+- **Identity 360:** pessoa unificada por matrícula e, sem ela, por e-mail (conflito entre as duas suspende o vínculo e vira constatação); vínculo manual fixado pelo ADMIN; situação da pessoa calculada pelas contas; contas que somem da fonte ficam marcadas como removidas.
+- **Timeline** normalizada em OCSF, em tabela particionada por mês (partições criadas sob demanda pela função `evento_garantir_particao`), com filtros, exportação CSV/JSON, retenção configurável (LGPD), aplicada a cada coleta e de hora em hora para todas as organizações, e leitura restrita por RLS a ADMIN ou leitor autorizado. Consultas e exportações vão para a auditoria encadeada.
+- **Postura de identidade** com 12 regras e referência de mercado: admin sem MFA, admin sem MFA resistente a phishing, Global Admins abaixo de 2 ou acima de 8, role permanente com PIM disponível, autenticação legada, conta inativa, convidado antigo, convidado privilegiado, conta órfã entre fontes, conflito de unificação e licença em conta desabilitada. Constatações são reabertas ou resolvidas a cada coleta.
+- **Coletor** em processo separado (`npm run coletor`, estágio `coletor` no Dockerfile e perfil no docker-compose), com fila em tabela própria (`FOR UPDATE SKIP LOCKED`), no máximo uma coleta ativa por conector e retomada de coletas presas.
+- **Telas:** visão geral, pessoas, Pessoa 360, postura, conectores (cadastro, consentimento, coleta sob demanda, histórico e remoção) e configurações de privacidade.
+- **Permissões documentadas** em `docs/permissions.md` (Graph e escopos do Google), com motivo e como revogar.
+- **Testes:** conectores com APIs falsas passando pela política somente leitura real, asserções assinadas dos tokens, unificação, regras de postura e exportação; contra PostgreSQL real, coleta de ponta a ponta, conta órfã entre Entra e Google, timeline invisível para leitor sem permissão, isolamento e escrita cruzada entre organizações, fila e retenção. Novos casos no gate de escrita bloqueada.
+
+### Segurança
+- **Revisão de segurança independente antes da publicação**, com tudo corrigido: remoção de conector apaga os eventos por função do banco que exige ADMIN (a aplicação continua sem DELETE em `evento`); retenção e contagem de logins legados não dependem mais da permissão de quem pediu a coleta; coleta reassumida não grava por cima (lock por conector e tentativa conferida); conflito de matrícula não une pessoas; exportação só a partir do próprio site; chaves dos tenants só no `.env.coletor`; proteção de fórmula no CSV ampliada; funções novas sem EXECUTE para PUBLIC.
+- Ameaças T22 a T30 no modelo STRIDE; decisões registradas: coletores sem SDKs (cliente HTTP próprio driblaria a allowlist) e fila própria em vez de pg-boss (exigiria `CREATE` para a role da aplicação). Nova exceção E6 (chave da service account do Google no Key Vault até a federação de identidade).
+
 ### Adicionado
 - Fase 0 (Fundação): estrutura do repositório, política de segurança, cabeçalhos de segurança e configuração estrita de TypeScript e ESLint.
 - Cliente HTTP somente leitura com allowlist de host, método e caminho, e teste de escrita bloqueada por conector.

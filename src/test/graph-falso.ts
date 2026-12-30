@@ -1,0 +1,96 @@
+/**
+ * APIs falsas (Graph, Google e endpoints de token) para os testes. Dados fictícios.
+ * Cada rota devolve um corpo fixo; rota desconhecida devolve 404 e é registrada.
+ */
+export type Rotas = Record<string, { status?: number; corpo?: unknown } | ((url: URL) => { status?: number; corpo?: unknown })>;
+
+export function criarFetchFalso(rotas: Rotas) {
+  const chamadas: { metodo: string; url: string; corpo?: string }[] = [];
+  const fetchFalso: typeof fetch = async (entrada, init) => {
+    const url = new URL(String(entrada));
+    const metodo = (init?.method ?? "GET").toUpperCase();
+    chamadas.push({ metodo, url: url.toString(), corpo: typeof init?.body === "string" ? init.body : undefined });
+    const chave = `${metodo} ${url.host}${url.pathname}`;
+    // eslint-disable-next-line security/detect-object-injection -- chave de teste
+    const rota = rotas[chave];
+    if (!rota) return new Response(JSON.stringify({ error: "rota não simulada", chave }), { status: 404 });
+    const r = typeof rota === "function" ? rota(url) : rota;
+    return new Response(JSON.stringify(r.corpo ?? {}), { status: r.status ?? 200, headers: { "content-type": "application/json" } });
+  };
+  return { fetchFalso, chamadas };
+}
+
+export const AGORA = new Date("2026-12-30T12:00:00Z");
+const dias = (n: number) => new Date(AGORA.getTime() - n * 86_400_000).toISOString();
+
+export const TENANT = "11111111-2222-3333-4444-555555555555";
+export const GA = "62e90394-69f5-4237-9190-012177145e10";
+
+/** Tenant Microsoft fictício: Ana (admin com FIDO2), Bruno (admin sem MFA), Carla (inativa), convidado antigo. */
+export const rotasMicrosoft: Rotas = {
+  [`POST login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`]: { corpo: { access_token: "token-ficticio", expires_in: 3600 } },
+  "GET graph.microsoft.com/v1.0/users": {
+    corpo: {
+      value: [
+        { id: "u-ana", displayName: "Ana Souza", userPrincipalName: "ana.souza@empresa-demo.com.br", mail: "ana.souza@empresa-demo.com.br", accountEnabled: true, userType: "Member", employeeId: "1001", createdDateTime: dias(400), signInActivity: { lastSignInDateTime: dias(1) }, assignedLicenses: [{ skuId: "sku-e5" }] },
+        { id: "u-bruno", displayName: "Bruno Lima", userPrincipalName: "bruno.lima@empresa-demo.com.br", mail: "bruno.lima@empresa-demo.com.br", accountEnabled: true, userType: "Member", createdDateTime: dias(300), signInActivity: { lastSignInDateTime: dias(2) }, assignedLicenses: [] },
+        { id: "u-carla", displayName: "Carla Mendes", userPrincipalName: "carla.mendes@empresa-demo.com.br", mail: "carla.mendes@empresa-demo.com.br", accountEnabled: true, userType: "Member", createdDateTime: dias(500), signInActivity: { lastSignInDateTime: dias(120) }, assignedLicenses: [{ skuId: "sku-e5" }] },
+        { id: "u-guest", displayName: "Parceiro Externo", userPrincipalName: "parceiro_externo.test#EXT#@empresademo.onmicrosoft.com", mail: "parceiro@externo.test", accountEnabled: true, userType: "Guest", createdDateTime: dias(300), signInActivity: { lastSignInDateTime: dias(200) } },
+        { id: "u-diego", displayName: "Diego Rocha", userPrincipalName: "diego.rocha@empresa-demo.com.br", mail: "diego.rocha@empresa-demo.com.br", accountEnabled: false, userType: "Member", createdDateTime: dias(600), assignedLicenses: [{ skuId: "sku-e5" }] },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails": {
+    corpo: {
+      value: [
+        { id: "u-ana", isMfaRegistered: true, methodsRegistered: ["fido2SecurityKey", "microsoftAuthenticatorPush"] },
+        { id: "u-bruno", isMfaRegistered: false, methodsRegistered: [] },
+        { id: "u-carla", isMfaRegistered: true, methodsRegistered: ["microsoftAuthenticatorPush"] },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/subscribedSkus": { corpo: { value: [{ skuId: "sku-e5", skuPartNumber: "SPE_E5" }] } },
+  "GET graph.microsoft.com/v1.0/groups": { corpo: { value: [{ id: "g-ti", displayName: "TI", securityEnabled: true, groupTypes: [] }] } },
+  "GET graph.microsoft.com/v1.0/groups/g-ti/members/microsoft.graph.user": { corpo: { value: [{ id: "u-ana" }, { id: "u-bruno" }, { id: "fora-do-snapshot" }] } },
+  "GET graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions": {
+    corpo: { value: [{ id: "def-ga", displayName: "Global Administrator", templateId: GA }, { id: "def-leitor", displayName: "Directory Readers", templateId: "88d8e3e3-8f55-4a1e-953a-9b9898b8876b" }] },
+  },
+  "GET graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments": {
+    corpo: { value: [{ principalId: "u-ana", roleDefinitionId: "def-ga", directoryScopeId: "/" }, { principalId: "u-bruno", roleDefinitionId: "def-ga", directoryScopeId: "/" }, { principalId: "u-carla", roleDefinitionId: "def-leitor", directoryScopeId: "/" }] },
+  },
+  // Sem licença P2: o PIM responde 403 e a coleta segue com aviso.
+  "GET graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilitySchedules": { status: 403, corpo: { error: { code: "Forbidden" } } },
+  "GET graph.microsoft.com/v1.0/auditLogs/signIns": {
+    corpo: {
+      value: [
+        { id: "s1", createdDateTime: dias(1), userId: "u-ana", userPrincipalName: "ana.souza@empresa-demo.com.br", appDisplayName: "Office 365", ipAddress: "203.0.113.10", location: { city: "Rio de Janeiro", countryOrRegion: "BR" }, status: { errorCode: 0 } },
+        { id: "s2", createdDateTime: dias(1), userId: "u-bruno", userPrincipalName: "bruno.lima@empresa-demo.com.br", appDisplayName: "Azure Portal", ipAddress: "198.51.100.7", location: { countryOrRegion: "PT" }, status: { errorCode: 50126, failureReason: "Senha inválida" } },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/auditLogs/directoryAudits": {
+    corpo: { value: [{ id: "a1", activityDateTime: dias(3), activityDisplayName: "Add member to role", category: "RoleManagement", result: "success", initiatedBy: { user: { id: "u-ana", userPrincipalName: "ana.souza@empresa-demo.com.br" } }, targetResources: [{ userPrincipalName: "bruno.lima@empresa-demo.com.br", type: "User" }] }] },
+  },
+};
+
+/** Domínio Google fictício: Ana (ativa), Diego (ativo aqui, desabilitado no Entra = órfã), Elisa (super admin sem 2SV). */
+export const rotasGoogle: Rotas = {
+  "POST oauth2.googleapis.com/token": { corpo: { access_token: "token-ficticio-google", expires_in: 3600 } },
+  "GET admin.googleapis.com/admin/directory/v1/users": {
+    corpo: {
+      users: [
+        { id: "g-ana", primaryEmail: "ana.souza@empresa-demo.com.br", name: { fullName: "Ana Souza" }, suspended: false, isEnrolledIn2Sv: true, lastLoginTime: dias(1), creationTime: dias(400) },
+        { id: "g-diego", primaryEmail: "diego.rocha@empresa-demo.com.br", name: { fullName: "Diego Rocha" }, suspended: false, isEnrolledIn2Sv: true, lastLoginTime: dias(5), creationTime: dias(600) },
+        { id: "g-elisa", primaryEmail: "elisa.nunes@empresa-demo.com.br", name: { fullName: "Elisa Nunes" }, suspended: false, isAdmin: true, isEnrolledIn2Sv: false, lastLoginTime: dias(2), creationTime: dias(100) },
+      ],
+    },
+  },
+  "GET admin.googleapis.com/admin/directory/v1/groups": { corpo: { groups: [{ id: "grp1", name: "Todos", email: "todos@empresa-demo.com.br" }] } },
+  "GET admin.googleapis.com/admin/directory/v1/groups/grp1/members": { corpo: { members: [{ id: "g-ana", type: "USER" }, { id: "g-diego", type: "USER" }, { id: "grupo-x", type: "GROUP" }] } },
+  "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/roles": { corpo: { items: [{ roleId: "1", roleName: "_SEED_ADMIN_ROLE", isSuperAdminRole: true }] } },
+  "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/roleassignments": { corpo: { items: [{ roleId: "1", assignedTo: "g-elisa", scopeType: "CUSTOMER" }] } },
+  "GET admin.googleapis.com/admin/reports/v1/activity/users/all/applications/login": {
+    corpo: { items: [{ id: { time: dias(1), uniqueQualifier: "q1", applicationName: "login" }, actor: { email: "diego.rocha@empresa-demo.com.br", profileId: "g-diego" }, ipAddress: "203.0.113.20", events: [{ name: "login_success", type: "login" }] }] },
+  },
+  "GET admin.googleapis.com/admin/reports/v1/activity/users/all/applications/admin": { corpo: { items: [] } },
+};

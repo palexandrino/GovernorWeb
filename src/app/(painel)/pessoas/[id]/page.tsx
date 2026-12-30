@@ -1,0 +1,252 @@
+/**
+ * Pessoa 360: quem é, a que tem acesso em todas as fontes e o que fez.
+ * A timeline só aparece para ADMIN ou LEITOR com permissão (a RLS também filtra),
+ * e cada consulta fica registrada no log de auditoria (LGPD).
+ */
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { z } from "zod";
+import { exigirSessao } from "@/lib/sessao";
+import { comOrganizacao } from "@/lib/db/prisma";
+import { registrarAuditoria } from "@/lib/auditoria";
+import { REGRAS } from "@/lib/postura/regras";
+import { Cartao, Selo, SeloMfa, SeloSeveridade, Vazio, data, dataHora, ROTULO_CONECTOR } from "@/components/ui";
+import DesvincularConta from "./DesvincularConta";
+
+export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
+
+const filtros = z.object({
+  fonte: z.enum(["ENTRA_LOGIN", "ENTRA_AUDITORIA", "GOOGLE_LOGIN", "GOOGLE_ADMIN"]).optional().catch(undefined),
+  resultado: z.enum(["SUCESSO", "FALHA"]).optional().catch(undefined),
+});
+const ROTULO_FONTE: Record<string, string> = { ENTRA_LOGIN: "Login Entra", ENTRA_AUDITORIA: "Auditoria Entra", GOOGLE_LOGIN: "Login Google", GOOGLE_ADMIN: "Console Google" };
+const MAPA_FONTE = new Map(Object.entries(ROTULO_FONTE));
+const MAPA_REGRAS = new Map(Object.entries(REGRAS));
+
+export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
+  const sessao = await exigirSessao();
+  const id = z.uuid().safeParse((await props.params).id);
+  if (!id.success) notFound();
+  const f = filtros.parse(await props.searchParams);
+  const admin = sessao.papel === "ADMIN";
+
+  const dados = await comOrganizacao(sessao, async (tx) => {
+    const pessoa = await tx.pessoa.findUnique({
+      where: { id: id.data },
+      include: {
+        contas: {
+          orderBy: [{ removidaEm: "asc" }, { conector: { tipo: "asc" } }],
+          include: {
+            conector: { select: { nome: true, tipo: true } },
+            papeis: { orderBy: [{ privilegiado: "desc" }, { papelNome: "asc" }] },
+            licencas: true,
+            grupos: { include: { grupo: { select: { nome: true, tipo: true } } } },
+          },
+        },
+        constatacoes: { where: { resolvidaEm: null }, orderBy: { severidade: "asc" } },
+      },
+    });
+    if (!pessoa) return null;
+
+    const membro = await tx.membro.findUnique({ where: { organizacaoId_operadorId: { organizacaoId: sessao.organizacaoId, operadorId: sessao.operadorId } }, select: { papel: true, acessoTimeline: true } });
+    const podeTimeline = membro?.papel === "ADMIN" || membro?.acessoTimeline === true;
+    let eventos: Awaited<ReturnType<typeof tx.evento.findMany>> = [];
+    if (podeTimeline && pessoa.contas.length) {
+      eventos = await tx.evento.findMany({
+        where: { contaId: { in: pessoa.contas.map((c) => c.id) }, ...(f.fonte ? { fonte: f.fonte } : {}), ...(f.resultado ? { resultado: f.resultado } : {}) },
+        orderBy: { ocorridoEm: "desc" },
+        take: 200,
+      });
+      await registrarAuditoria(tx, {
+        organizacaoId: sessao.organizacaoId,
+        operadorId: sessao.operadorId,
+        acao: "TIMELINE_CONSULTADA",
+        alvoTipo: "pessoa",
+        alvoId: pessoa.id,
+        detalhes: { eventos: eventos.length, fonte: f.fonte ?? null, resultado: f.resultado ?? null },
+      });
+    }
+    return { pessoa, podeTimeline, eventos };
+  });
+  if (!dados) notFound();
+  const { pessoa, podeTimeline, eventos } = dados;
+
+  const ativas = pessoa.contas.filter((c) => !c.removidaEm);
+  const papeis = ativas.flatMap((c) => c.papeis.map((p) => ({ ...p, fonte: c.conector.nome })));
+  const grupos = ativas.flatMap((c) => c.grupos.map((g) => ({ nome: g.grupo.nome, fonte: c.conector.nome })));
+  const licencas = ativas.flatMap((c) => c.licencas.map((l) => ({ nome: l.skuNome, habilitada: c.habilitada, fonte: c.conector.nome })));
+  const filtroLink = (extra: Record<string, string | undefined>) => {
+    const p = new URLSearchParams();
+    const tudo = { fonte: f.fonte, resultado: f.resultado, ...extra };
+    for (const [k, v] of Object.entries(tudo)) if (v) p.set(k, v);
+    const s = p.toString();
+    return `/pessoas/${pessoa.id}${s ? `?${s}` : ""}#timeline`;
+  };
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-6 px-6 py-10">
+      <div>
+        <Link href="/pessoas" className="text-xs text-slate-500 hover:text-marca-400">← Pessoas</Link>
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold text-white">{pessoa.nomeExibicao}</h1>
+            <p className="mt-1 text-sm text-slate-400">
+              {pessoa.emailPrincipal ?? "sem e-mail"}
+              {pessoa.matricula ? ` · matrícula ${pessoa.matricula}` : ""}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Selo>{pessoa.situacao}</Selo>
+            <Selo>{ativas.length} {ativas.length === 1 ? "conta" : "contas"}</Selo>
+            {papeis.some((p) => p.privilegiado && p.atribuicao === "ATIVA") ? <Selo classe="border-violet-800/70 bg-violet-950/60 text-violet-300">Privilegiada</Selo> : null}
+          </div>
+        </div>
+      </div>
+
+      {pessoa.constatacoes.length ? (
+        <Cartao titulo="Constatações abertas">
+          <ul className="space-y-2">
+            {pessoa.constatacoes.map((k) => (
+              <li key={k.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-800 p-3">
+                <div>
+                  <p className="text-sm text-slate-100">{k.titulo}</p>
+                  <p className="text-xs text-slate-500">{MAPA_REGRAS.get(k.regra)?.recomendacao}</p>
+                </div>
+                <SeloSeveridade valor={k.severidade} />
+              </li>
+            ))}
+          </ul>
+        </Cartao>
+      ) : null}
+
+      <Cartao titulo="Contas em todas as fontes">
+        <div className="-m-5 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-800 text-left text-xs uppercase tracking-wider text-slate-500">
+                <th className="px-5 py-3">Fonte</th>
+                <th className="px-5 py-3">Conta</th>
+                <th className="px-5 py-3">Situação</th>
+                <th className="px-5 py-3">MFA</th>
+                <th className="px-5 py-3 hidden md:table-cell">Último login</th>
+                {admin ? <th className="px-5 py-3" /> : null}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {pessoa.contas.map((c) => (
+                <tr key={c.id} className={c.removidaEm ? "opacity-50" : ""}>
+                  <td className="px-5 py-3 text-xs text-slate-300">{c.conector.nome}<p className="text-slate-500">{ROTULO_CONECTOR[c.conector.tipo]}</p></td>
+                  <td className="px-5 py-3">
+                    <p className="text-slate-100">{c.login ?? c.nomeExibicao}</p>
+                    <p className="text-xs text-slate-500">{[c.tipo === "CONVIDADO" ? "Convidado" : null, c.cargo, c.departamento].filter(Boolean).join(" · ")}</p>
+                  </td>
+                  <td className="px-5 py-3">
+                    {c.removidaEm ? <Selo>Removida da fonte</Selo> : c.habilitada ? <Selo classe="border-emerald-800/70 bg-emerald-950/60 text-emerald-300">Habilitada</Selo> : <Selo classe="border-red-800/70 bg-red-950/60 text-red-300">Desabilitada</Selo>}
+                  </td>
+                  <td className="px-5 py-3">
+                    <SeloMfa registrado={c.mfaRegistrado} resistente={c.mfaResistentePhishing} />
+                    {c.mfaMetodos.length ? <p className="mt-1 text-[11px] text-slate-500">{c.mfaMetodos.join(", ")}</p> : null}
+                  </td>
+                  <td className="px-5 py-3 hidden md:table-cell text-xs text-slate-400">{data(c.ultimoLoginEm)}</td>
+                  {admin ? <td className="px-5 py-3 text-right"><DesvincularConta contaId={c.id} /></td> : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Cartao>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Cartao titulo="Roles administrativas" className="lg:col-span-2">
+          {papeis.length === 0 ? (
+            <Vazio>Nenhuma role administrativa.</Vazio>
+          ) : (
+            <ul className="space-y-1.5 text-sm">
+              {papeis.map((p) => (
+                <li key={p.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-200">{p.papelNome} <span className="text-xs text-slate-500">· {p.fonte}{p.escopo !== "/" ? ` · ${p.escopo}` : ""}</span></span>
+                  <span className="flex gap-1">
+                    {p.privilegiado ? <Selo classe="border-violet-800/70 bg-violet-950/60 text-violet-300">Privilegiada</Selo> : null}
+                    <Selo titulo={p.terminaEm ? `até ${data(p.terminaEm)}` : undefined}>{p.atribuicao === "ATIVA" ? "Ativa" : "Elegível (PIM)"}</Selo>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Cartao>
+        <Cartao titulo="Licenças">
+          {licencas.length === 0 ? (
+            <Vazio>Nenhuma licença.</Vazio>
+          ) : (
+            <ul className="space-y-1 text-sm">
+              {licencas.map((l, i) => (
+                <li key={`${l.nome}-${i}`} className="text-slate-200">{l.nome} <span className="text-xs text-slate-500">· {l.fonte}{l.habilitada === false ? " · conta desabilitada" : ""}</span></li>
+              ))}
+            </ul>
+          )}
+        </Cartao>
+      </div>
+
+      <Cartao titulo={`Grupos (${grupos.length})`}>
+        {grupos.length === 0 ? <Vazio>Nenhum grupo.</Vazio> : (
+          <div className="flex flex-wrap gap-1.5">
+            {grupos.map((g, i) => <Selo key={`${g.nome}-${i}`} titulo={g.fonte}>{g.nome}</Selo>)}
+          </div>
+        )}
+      </Cartao>
+
+      <Cartao titulo={<span id="timeline">Timeline de atividade</span>}>
+        {!podeTimeline ? (
+          <Vazio>A timeline é dado pessoal (LGPD): só administradores ou leitores com permissão concedida podem consultá-la.</Vazio>
+        ) : (
+          <>
+            <div className="mb-4 flex flex-wrap gap-2 text-xs">
+              <Link href={filtroLink({ fonte: undefined })} className={`rounded-md border px-2 py-1 ${!f.fonte ? "border-marca-500 text-white" : "border-slate-700 text-slate-400"}`}>Todas as fontes</Link>
+              {Object.entries(ROTULO_FONTE).map(([v, r]) => (
+                <Link key={v} href={filtroLink({ fonte: v })} className={`rounded-md border px-2 py-1 ${f.fonte === v ? "border-marca-500 text-white" : "border-slate-700 text-slate-400"}`}>{r}</Link>
+              ))}
+              <span className="mx-1 border-l border-slate-700" />
+              <Link href={filtroLink({ resultado: f.resultado === "FALHA" ? undefined : "FALHA" })} className={`rounded-md border px-2 py-1 ${f.resultado === "FALHA" ? "border-red-600 text-red-200" : "border-slate-700 text-slate-400"}`}>Só falhas</Link>
+              <span className="ml-auto flex gap-2">
+                <a href={`/api/pessoas/${pessoa.id}/timeline?formato=csv`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">Exportar CSV</a>
+                <a href={`/api/pessoas/${pessoa.id}/timeline?formato=json`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">JSON</a>
+              </span>
+            </div>
+            {eventos.length === 0 ? (
+              <Vazio>Nenhum evento no período retido.</Vazio>
+            ) : (
+              <div className="-mx-5 overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-left uppercase tracking-wider text-slate-500">
+                      <th className="px-5 py-2">Quando</th>
+                      <th className="px-5 py-2">Atividade</th>
+                      <th className="px-5 py-2">Resultado</th>
+                      <th className="px-5 py-2 hidden md:table-cell">Origem</th>
+                      <th className="px-5 py-2 hidden lg:table-cell">Alvo ou aplicativo</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {eventos.map((e) => (
+                      <tr key={`${e.id}-${e.ocorridoEm.toISOString()}`}>
+                        <td className="px-5 py-2 whitespace-nowrap text-slate-300">{dataHora(e.ocorridoEm)}</td>
+                        <td className="px-5 py-2 text-slate-200">{e.atividade}<p className="text-slate-500">{MAPA_FONTE.get(e.fonte)}</p></td>
+                        <td className="px-5 py-2">
+                          {e.resultado === "SUCESSO" ? <Selo classe="border-emerald-800/70 bg-emerald-950/60 text-emerald-300">Sucesso</Selo> : e.resultado === "FALHA" ? <Selo classe="border-red-800/70 bg-red-950/60 text-red-300">Falha</Selo> : <Selo>?</Selo>}
+                        </td>
+                        <td className="px-5 py-2 hidden md:table-cell text-slate-400">{[e.ip, e.cidade, e.pais].filter(Boolean).join(" · ") || "—"}</td>
+                        <td className="px-5 py-2 hidden lg:table-cell text-slate-400">{e.alvo ?? e.aplicativo ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="mt-3 text-[11px] text-slate-600">Esta consulta foi registrada no log de auditoria, assim como cada exportação.</p>
+          </>
+        )}
+      </Cartao>
+    </main>
+  );
+}

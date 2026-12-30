@@ -124,14 +124,14 @@ flowchart LR
 
 São dois processos com responsabilidades separadas:
 
-- **Coletores:** os únicos com credencial para os tenants. Rodam agendados (pg-boss sobre o próprio PostgreSQL, sem Redis) e gravam no banco.
+- **Coletores:** os únicos com credencial para os tenants. Rodam como processo separado, pegam coletas de uma fila em tabela própria (`FOR UPDATE SKIP LOCKED`, com RLS) e gravam no banco.
 - **Painel web:** só lê o banco. Nunca fala com os tenants.
 
 | Camada | Escolha | Por quê |
 | --- | --- | --- |
 | Web | Next.js (App Router), TypeScript estrito, Tailwind, NextAuth, Zod | Mesmo padrão do GRCWeb |
-| Coletores | Node.js/TypeScript; SDKs do Microsoft Graph, Azure Resource Graph e Google APIs | Um runtime só |
-| Fila | pg-boss sobre o PostgreSQL | Menos peças para quem implanta |
+| Coletores | Node.js/TypeScript; clientes enxutos de token, Graph e Admin SDK sobre o cliente HTTP somente leitura | Um runtime só e nenhum caminho de rede fora da allowlist |
+| Fila | Tabela própria no PostgreSQL (`SKIP LOCKED`) | Menos peças e nenhum privilégio extra para a aplicação |
 | Banco | PostgreSQL 16, Prisma 7, RLS com FORCE, partição mensal dos eventos | Isolamento e volume de logs |
 | Regras | Declarativas: baselines CISA SCuBA e testes do Maester (postura); estilo Sigma sobre a timeline (detecção) | Auditáveis e reaproveitáveis |
 | M365 avançado | Container PowerShell opcional (Exchange e Teams), desligado por padrão | Só liga quem precisa |

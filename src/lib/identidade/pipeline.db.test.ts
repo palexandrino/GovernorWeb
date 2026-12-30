@@ -1,0 +1,356 @@
+/**
+ * Fase 1a contra PostgreSQL real: coleta de ponta a ponta (com APIs falsas e a
+ * política somente leitura de verdade), unificação de pessoas entre Microsoft e
+ * Google, postura, timeline com acesso restrito, isolamento, fila e retenção.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Pool } from "pg";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+
+vi.mock("server-only", () => ({}));
+
+const { comOrganizacao, reivindicarColeta } = await import("@/lib/db/prisma");
+const { persistirSnapshot } = await import("./persistir");
+const { unificarPessoas } = await import("./unificar");
+const { recalcularPostura } = await import("@/lib/postura/avaliar");
+const { coletarMicrosoft } = await import("@/lib/coleta/microsoft/coletor");
+const { criarClienteGraph } = await import("@/lib/coleta/microsoft/graph");
+const { coletarGoogle, criarClienteGoogle } = await import("@/lib/coleta/google/coletor");
+const { criarFetchSomenteLeitura } = await import("@/lib/coleta/http-somente-leitura");
+const { executarColeta } = await import("@/lib/coleta/executar");
+const { AGORA, criarFetchFalso, rotasGoogle, rotasMicrosoft, TENANT } = await import("@/test/graph-falso");
+
+const urlApp = process.env.DATABASE_URL;
+const urlDona = process.env.DATABASE_URL_MIGRATE;
+if (!urlApp || !urlDona) throw new Error("Defina DATABASE_URL e DATABASE_URL_MIGRATE para os testes de banco.");
+
+const app = new Pool({ connectionString: urlApp, max: 4 });
+const dona = new Pool({ connectionString: urlDona, max: 2 });
+
+let org: string;
+let orgB: string;
+let admin: string;
+let leitor: string;
+let adminB: string;
+let conectorMs: string;
+let conectorGoogle: string;
+
+const ctxAdmin = () => ({ organizacaoId: org, operadorId: admin });
+const ctxLeitor = () => ({ organizacaoId: org, operadorId: leitor });
+
+async function operador(nome: string): Promise<string> {
+  return (await app.query("SELECT operador_registrar_login('ENTRA', $1, $2, $3) AS id", [randomUUID(), `${randomUUID().slice(0, 6)}@exemplo.test`, nome])).rows[0].id;
+}
+
+async function snapshotMicrosoft(rotas = rotasMicrosoft) {
+  const { fetchFalso } = criarFetchFalso(rotas);
+  const graph = criarClienteGraph({ token: async () => "t", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
+  return coletarMicrosoft(graph, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
+}
+
+async function snapshotGoogle() {
+  const { fetchFalso } = criarFetchFalso(rotasGoogle);
+  const cliente = criarClienteGoogle({ token: async () => "t", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
+  return coletarGoogle(cliente, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
+}
+
+beforeAll(async () => {
+  const sufixo = randomUUID().slice(0, 8);
+  org = (await dona.query("INSERT INTO organizacao (nome) VALUES ($1) RETURNING id", [`Empresa Demo ${sufixo}`])).rows[0].id;
+  orgB = (await dona.query("INSERT INTO organizacao (nome) VALUES ($1) RETURNING id", [`Outra ${sufixo}`])).rows[0].id;
+  admin = await operador("Admin");
+  leitor = await operador("Leitor");
+  adminB = await operador("Admin B");
+  await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN'), ($1, $3, 'LEITOR'), ($4, $5, 'ADMIN')", [org, admin, leitor, orgB, adminB]);
+
+  [conectorMs, conectorGoogle] = await comOrganizacao(ctxAdmin(), async (tx) => {
+    const ms = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant demo", identificadorExterno: TENANT } });
+    const gg = await tx.conector.create({
+      data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace demo", identificadorExterno: `empresa-demo-${sufixo}.com.br`, configuracao: { adminDelegado: "admin@empresa-demo.com.br" } },
+    });
+    return [ms.id, gg.id];
+  });
+
+  const ms = await snapshotMicrosoft();
+  const gg = await snapshotGoogle();
+  await comOrganizacao(
+    ctxAdmin(),
+    async (tx) => {
+      await persistirSnapshot(tx, org, conectorMs, ms, AGORA);
+      await persistirSnapshot(tx, org, conectorGoogle, gg, AGORA);
+      await unificarPessoas(tx, org);
+      await recalcularPostura(tx, org, AGORA);
+    },
+    { timeoutMs: 60_000 },
+  );
+});
+
+afterAll(async () => {
+  await app.end();
+  await dona.end();
+});
+
+describe("Identity 360", () => {
+  it("une as contas da mesma pessoa entre Entra e Google", async () => {
+    const ana = await comOrganizacao(ctxAdmin(), (tx) =>
+      tx.pessoa.findFirst({ where: { emailPrincipal: "ana.souza@empresa-demo.com.br" }, include: { contas: { include: { conector: true } } } }),
+    );
+    expect(ana?.matricula).toBe("1001");
+    expect(ana?.contas.map((c) => c.conector.tipo).sort()).toEqual(["GOOGLE", "MICROSOFT"]);
+    expect(ana?.situacao).toBe("ATIVA");
+  });
+
+  it("grava roles, grupos e licenças ligados às contas", async () => {
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      globais: await tx.papelAtribuido.count({ where: { privilegiado: true, conta: { conectorId: conectorMs } } }),
+      membrosTi: await tx.contaGrupo.count({ where: { grupo: { idExterno: "g-ti", conectorId: conectorMs } } }),
+      licencas: await tx.licenca.count({ where: { conta: { conectorId: conectorMs } } }),
+    }));
+    expect(r).toEqual({ globais: 2, membrosTi: 2, licencas: 3 });
+  });
+
+  it("aponta admin sem MFA nas duas fontes e a conta órfã (desabilitada no Entra, ativa no Google)", async () => {
+    const abertas = await comOrganizacao(ctxAdmin(), (tx) =>
+      tx.constatacao.findMany({ where: { resolvidaEm: null }, include: { conta: { select: { idExterno: true } } } }),
+    );
+    const mapa = abertas.map((k) => `${k.regra}:${k.conta?.idExterno ?? k.chave}:${k.severidade}`);
+    expect(mapa).toContain("ADMIN_SEM_MFA:u-bruno:CRITICA");
+    expect(mapa).toContain("ADMIN_SEM_MFA:g-elisa:CRITICA");
+    expect(mapa).toContain("CONTA_ORFA:g-diego:ALTA");
+    expect(mapa).toContain("CONTA_INATIVA:u-carla:MEDIA");
+    expect(mapa).toContain("CONVIDADO_ANTIGO:u-guest:MEDIA");
+    expect(mapa).toContain("LICENCA_EM_CONTA_DESABILITADA:u-diego:BAIXA");
+    // Dois Global Admins: dentro da faixa recomendada.
+    expect(mapa.some((m) => m.startsWith("GLOBAL_ADMIN"))).toBe(false);
+  });
+
+  it("nova coleta sem a conta marca como removida, resolve a constatação e não duplica eventos", async () => {
+    const usuarios = (rotasMicrosoft["GET graph.microsoft.com/v1.0/users"] as { corpo: { value: { id: string }[] } }).corpo.value;
+    const semCarla = { ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/users": { corpo: { value: usuarios.filter((u) => u.id !== "u-carla") } } };
+    const ms = await snapshotMicrosoft(semCarla);
+    const depois = new Date(AGORA.getTime() + 3_600_000);
+    const resumo = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const r = await persistirSnapshot(tx, org, conectorMs, ms, depois);
+      await unificarPessoas(tx, org);
+      await recalcularPostura(tx, org, depois);
+      return r;
+    }, { timeoutMs: 60_000 });
+    expect(resumo.contasRemovidas).toBe(1);
+    expect(resumo.eventosNovos).toBe(0);
+
+    const carla = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      conta: await tx.conta.findFirst({ where: { idExterno: "u-carla" } }),
+      inatividade: await tx.constatacao.findFirst({ where: { regra: "CONTA_INATIVA", conta: { idExterno: "u-carla" } } }),
+    }));
+    expect(carla.conta?.removidaEm).not.toBeNull();
+    expect(carla.inatividade?.resolvidaEm).not.toBeNull();
+  });
+});
+
+describe("timeline (LGPD)", () => {
+  it("cria a partição do mês e liga o evento à conta", async () => {
+    const nome = `evento_${AGORA.getUTCFullYear()}_${String(AGORA.getUTCMonth() + 1).padStart(2, "0")}`;
+    expect((await dona.query("SELECT to_regclass($1) AS t", [`public.${nome}`])).rows[0].t).not.toBeNull();
+    const evento = await comOrganizacao(ctxAdmin(), (tx) => tx.evento.findFirst({ where: { idExterno: "s2" } }));
+    expect(evento?.contaId).not.toBeNull();
+    expect(evento?.resultado).toBe("FALHA");
+  });
+
+  it("LEITOR sem permissão não lê a timeline; com permissão, lê", async () => {
+    expect(await comOrganizacao(ctxLeitor(), (tx) => tx.evento.count())).toBe(0);
+    expect(await comOrganizacao(ctxAdmin(), (tx) => tx.evento.count())).toBeGreaterThan(0);
+    await dona.query("UPDATE membro SET acesso_timeline = true WHERE organizacao_id = $1 AND operador_id = $2", [org, leitor]);
+    expect(await comOrganizacao(ctxLeitor(), (tx) => tx.evento.count())).toBeGreaterThan(0);
+    await dona.query("UPDATE membro SET acesso_timeline = false WHERE organizacao_id = $1 AND operador_id = $2", [org, leitor]);
+  });
+
+  it("LEITOR não concede a si mesmo acesso à timeline nem muda a retenção", async () => {
+    await comOrganizacao(ctxLeitor(), (tx) => tx.membro.updateMany({ where: { operadorId: leitor }, data: { acessoTimeline: true } }));
+    expect((await dona.query("SELECT acesso_timeline FROM membro WHERE organizacao_id = $1 AND operador_id = $2", [org, leitor])).rows[0].acesso_timeline).toBe(false);
+    await comOrganizacao(ctxLeitor(), (tx) => tx.organizacao.updateMany({ where: { id: org }, data: { retencaoEventosDias: 3650 } }));
+    expect((await dona.query("SELECT retencao_eventos_dias FROM organizacao WHERE id = $1", [org])).rows[0].retencao_eventos_dias).toBe(180);
+  });
+
+  it("retenção apaga só eventos antigos da própria organização", async () => {
+    const antigo = new Date(Date.now() - 400 * 86_400_000);
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      await tx.$executeRaw`SELECT evento_garantir_particao(${antigo}::timestamptz)`;
+      await tx.evento.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "antigo", ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" } });
+    });
+    const apagados = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
+    expect(Number(apagados)).toBe(1);
+    expect(await comOrganizacao(ctxAdmin(), (tx) => tx.evento.count({ where: { idExterno: "antigo" } }))).toBe(0);
+  });
+
+  it("recusa partição com data absurda", async () => {
+    await expect(comOrganizacao(ctxAdmin(), (tx) => tx.$executeRaw`SELECT evento_garantir_particao(${new Date("1900-01-01")}::timestamptz)`)).rejects.toThrow();
+  });
+});
+
+describe("isolamento entre organizações", () => {
+  it("outra organização não enxerga contas, grupos, eventos nem constatações", async () => {
+    const vistas = await comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, async (tx) => ({
+      contas: await tx.conta.count(),
+      grupos: await tx.grupo.count(),
+      eventos: await tx.evento.count(),
+      constatacoes: await tx.constatacao.count(),
+      papeis: await tx.papelAtribuido.count(),
+    }));
+    expect(vistas).toEqual({ contas: 0, grupos: 0, eventos: 0, constatacoes: 0, papeis: 0 });
+  });
+
+  it("não grava dado apontando para outra organização", async () => {
+    await expect(
+      comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, (tx) =>
+        tx.grupo.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "invasor", nome: "x", tipo: "OUTRO" } }),
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+describe("fila de coleta e execução", () => {
+  async function drenarAte(coletaId: string) {
+    for (let i = 0; i < 50; i++) {
+      const c = await reivindicarColeta();
+      if (!c) return null;
+      if (c.coletaId === coletaId) return c;
+    }
+    return null;
+  }
+
+  it("entrega a coleta uma vez só e aceita uma pendente por conector", async () => {
+    const id = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorMs, solicitadaPor: admin } })).id);
+    await expect(comOrganizacao(ctxAdmin(), (tx) => tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorMs, solicitadaPor: admin } }))).rejects.toThrow();
+    const pega = await drenarAte(id);
+    expect(pega).toMatchObject({ organizacaoId: org, conectorId: conectorMs, operadorId: admin });
+    const estado = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUnique({ where: { id } }));
+    expect(estado?.estado).toBe("EXECUTANDO");
+    await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.update({ where: { id }, data: { estado: "CONCLUIDA" } }));
+  });
+
+  it("executa a coleta do Google de ponta a ponta e registra a auditoria", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    process.env.GW_GOOGLE_SA_EMAIL = "governorweb@projeto-demo.iam.gserviceaccount.com";
+    process.env.GW_GOOGLE_SA_KEY_PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+
+    const pega = await drenarAte(coletaId);
+    expect(pega).not.toBeNull();
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
+    const resultado = await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
+    expect(resultado).toBe("CONCLUIDA");
+    expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com"]);
+
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      coleta: await tx.coleta.findUnique({ where: { id: coletaId } }),
+      conector: await tx.conector.findUnique({ where: { id: conectorGoogle } }),
+      auditoria: await tx.registroAuditoria.findFirst({ where: { acao: "COLETA_CONCLUIDA", alvoId: conectorGoogle } }),
+    }));
+    expect(r.coleta?.estado).toBe("CONCLUIDA");
+    expect((r.coleta?.resumo as { contas?: number }).contas).toBe(3);
+    expect(r.conector?.estado).toBe("ATIVO");
+    expect(r.auditoria).not.toBeNull();
+  });
+
+  it("falha de token vira FALHOU com mensagem segura e conector em ERRO", async () => {
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+    const { fetchFalso } = criarFetchFalso({ "POST oauth2.googleapis.com/token": { status: 401, corpo: { error: "unauthorized_client", error_description: "detalhe interno do provedor" } } });
+    const pega = await drenarAte(coletaId);
+    const resultado = await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
+    expect(resultado).toBe("FALHOU");
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      coleta: await tx.coleta.findUnique({ where: { id: coletaId } }),
+      conector: await tx.conector.findUnique({ where: { id: conectorGoogle } }),
+    }));
+    expect(r.coleta?.erro).toMatch(/delegação em todo o domínio/);
+    expect(r.coleta?.erro).not.toMatch(/detalhe interno/);
+    expect(r.conector?.estado).toBe("ERRO");
+  });
+});
+
+describe("correções da revisão de segurança", () => {
+  async function eventoAntigo(conectorId: string, idExterno: string) {
+    const antigo = new Date(Date.now() - 400 * 86_400_000);
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      await tx.$executeRaw`SELECT evento_garantir_particao(${antigo}::timestamptz)`;
+      await tx.evento.create({ data: { organizacaoId: org, conectorId, idExterno, ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" } });
+    });
+  }
+
+  it("retenção funciona mesmo no contexto de um LEITOR sem acesso à timeline", async () => {
+    await eventoAntigo(conectorMs, "antigo-leitor");
+    const n = await comOrganizacao(ctxLeitor(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
+    expect(Number(n)).toBe(1);
+  });
+
+  it("retenção geral passa por todas as organizações e restaura o contexto", async () => {
+    await eventoAntigo(conectorMs, "antigo-geral");
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const [ret] = await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao_todas() AS n`;
+      const [ctx] = await tx.$queryRaw<{ org: string }[]>`SELECT current_setting('app.org_id', true) AS org`;
+      return { n: Number(ret?.n ?? 0n), atual: ctx?.org };
+    });
+    expect(r.n).toBeGreaterThanOrEqual(1);
+    expect(r.atual).toBe(org);
+    // Sem contexto (como o coletor chama): também funciona.
+    const semContexto = await app.query("SELECT evento_aplicar_retencao_todas() AS n");
+    expect(Number(semContexto.rows[0].n)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("contagem de logins legados não depende da permissão de timeline", async () => {
+    const recente = new Date();
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      const conta = await tx.conta.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "u-ana" } });
+      await tx.$executeRaw`SELECT evento_garantir_particao(${recente}::timestamptz)`;
+      await tx.evento.create({ data: { organizacaoId: org, conectorId: conectorMs, contaId: conta.id, idExterno: "legado-1", ocorridoEm: recente, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN", detalhes: { clienteUsado: "IMAP4" } } });
+    });
+    const contar = (ctx: { organizacaoId: string; operadorId: string }) =>
+      comOrganizacao(ctx, (tx) => tx.$queryRaw<{ n: bigint }[]>`SELECT n FROM evento_contar_logins_legados(ARRAY['IMAP4']::text[], ${new Date(Date.now() - 86_400_000)})`);
+    const comoLeitor = await contar(ctxLeitor());
+    expect(comoLeitor.map((l) => Number(l.n))).toEqual((await contar(ctxAdmin())).map((l) => Number(l.n)));
+    expect(Number(comoLeitor[0]?.n)).toBe(1);
+    expect((await contar({ organizacaoId: orgB, operadorId: adminB })).length).toBe(0);
+  });
+
+  it("remoção de conector apaga os eventos dele; LEITOR e outra organização não conseguem", async () => {
+    const temp = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Temporário", identificadorExterno: randomUUID() } });
+      return c.id;
+    });
+    await eventoAntigo(temp, "do-temporario");
+    await expect(comOrganizacao(ctxLeitor(), (tx) => tx.$queryRaw`SELECT evento_apagar_do_conector(${temp}::uuid)`)).rejects.toThrow();
+    const deFora = await comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_apagar_do_conector(${temp}::uuid) AS n`)[0]?.n);
+    expect(Number(deFora)).toBe(0);
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      await tx.$queryRaw`SELECT evento_apagar_do_conector(${temp}::uuid)`;
+      await tx.conector.delete({ where: { id: temp } });
+    });
+    expect((await dona.query("SELECT count(*)::int AS n FROM evento WHERE conector_id = $1", [temp])).rows[0].n).toBe(0);
+    // A aplicação continua sem DELETE direto em evento.
+    await expect(comOrganizacao(ctxAdmin(), (tx) => tx.$executeRaw`DELETE FROM evento WHERE conector_id = ${conectorMs}::uuid`)).rejects.toThrow();
+  });
+
+  it("coleta reassumida por outro processo não grava por cima", async () => {
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+    let pega = null;
+    for (let i = 0; i < 50 && !pega; i++) {
+      const c = await reivindicarColeta();
+      if (!c) break;
+      if (c.coletaId === coletaId) pega = c;
+    }
+    expect(pega).not.toBeNull();
+    const { fetchFalso } = criarFetchFalso(rotasGoogle);
+    const antiga = { ...pega!, tentativa: pega!.tentativa - 1 };
+    expect(await executarColeta(antiga, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+    const estado = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUnique({ where: { id: coletaId } }));
+    expect(estado?.estado).toBe("EXECUTANDO");
+    await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.update({ where: { id: coletaId }, data: { estado: "CONCLUIDA" } }));
+  });
+
+  it("funções novas não são executáveis por PUBLIC", async () => {
+    const r = await dona.query(
+      "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND has_function_privilege('public', p.oid, 'EXECUTE') AND p.proname NOT LIKE 'pg\\_%'",
+    );
+    expect(r.rows.map((x: { proname: string }) => x.proname)).toEqual([]);
+  });
+});

@@ -21,6 +21,14 @@ const TENTATIVAS_DE_ESCRITA: ReadonlyArray<{ conector: string; metodo: string; u
   { conector: "Google: apagar device", metodo: "DELETE", url: "https://admin.googleapis.com/admin/directory/v1/customer/c/devices/mobile/d" },
   { conector: "Azure DevOps: alterar permissão", metodo: "PATCH", url: "https://vsaex.dev.azure.com/org/_apis/userentitlements/u" },
   { conector: "Azure DevOps: criar PAT", metodo: "POST", url: "https://vssps.dev.azure.com/org/_apis/tokens/pats" },
+  // Fase 1a: operações de escrita vizinhas das leituras que os conectores fazem
+  { conector: "Entra ID: atribuir role do diretório", metodo: "POST", url: "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments", corpo: { principalId: "u", roleDefinitionId: "r", directoryScopeId: "/" } },
+  { conector: "Entra ID: adicionar membro a grupo", metodo: "POST", url: "https://graph.microsoft.com/v1.0/groups/g/members/$ref", corpo: { "@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/u" } },
+  { conector: "Entra ID: revogar sessões", metodo: "POST", url: "https://graph.microsoft.com/v1.0/users/u/revokeSignInSessions" },
+  { conector: "Entra ID: registrar método de MFA", metodo: "POST", url: "https://graph.microsoft.com/v1.0/users/u/authentication/phoneMethods", corpo: { phoneNumber: "+5521" } },
+  { conector: "Google: adicionar membro a grupo", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/groups/g/members", corpo: { email: "x@y" } },
+  { conector: "Google: atribuir role de admin", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/customer/my_customer/roleassignments", corpo: { roleId: "1", assignedTo: "u" } },
+  { conector: "Google: forçar logout", metodo: "POST", url: "https://admin.googleapis.com/admin/directory/v1/users/u/signOut" },
 ];
 
 describe("gate da Fase 0: nenhuma escrita chega à rede", () => {

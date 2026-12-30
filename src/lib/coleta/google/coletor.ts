@@ -1,0 +1,261 @@
+/**
+ * Conector Google Workspace: diretório (usuários, grupos, roles de admin) e
+ * relatórios de atividade (login e console de administração). Só GET.
+ */
+import {
+  data,
+  emailOuNulo,
+  ipOuNulo,
+  texto,
+  type ContaColetada,
+  type EventoColetado,
+  type GrupoColetado,
+  type PapelColetado,
+  type Snapshot,
+  type ValorSimples,
+} from "../tipos";
+
+export class ErroPermissaoGoogle extends Error {
+  constructor(public readonly recurso: string, public readonly status: number) {
+    super(`sem permissão para ${recurso} (HTTP ${status})`);
+    this.name = "ErroPermissaoGoogle";
+  }
+}
+
+export class ErroGoogle extends Error {
+  constructor(public readonly recurso: string, public readonly status: number) {
+    super(`falha ao ler ${recurso} (HTTP ${status})`);
+    this.name = "ErroGoogle";
+  }
+}
+
+const BASE = "https://admin.googleapis.com";
+
+export interface OpcoesClienteGoogle {
+  token: () => Promise<string>;
+  fetchImpl: typeof fetch;
+  maxPaginas?: number;
+  esperar?: (ms: number) => Promise<void>;
+}
+
+export function criarClienteGoogle(opcoes: OpcoesClienteGoogle) {
+  const esperar = opcoes.esperar ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const maxPaginas = opcoes.maxPaginas ?? 200;
+
+  async function obter(url: string, recurso: string): Promise<Record<string, unknown>> {
+    for (let tentativa = 1; ; tentativa++) {
+      const r = await opcoes.fetchImpl(url, { method: "GET", headers: { authorization: `Bearer ${await opcoes.token()}`, accept: "application/json" } });
+      if (r.ok) return (await r.json()) as Record<string, unknown>;
+      if ((r.status === 429 || r.status === 503) && tentativa < 4) {
+        await esperar(Math.min(2 ** tentativa * 1000, 30_000));
+        continue;
+      }
+      if (r.status === 401 || r.status === 403) throw new ErroPermissaoGoogle(recurso, r.status);
+      throw new ErroGoogle(recurso, r.status);
+    }
+  }
+
+  /** Lê todas as páginas (pageToken). `chave` é o campo da lista na resposta (users, groups...). */
+  async function listar<T>(caminho: string, chave: string, recurso: string): Promise<T[]> {
+    const itens: T[] = [];
+    let token: string | undefined;
+    for (let pagina = 0; ; pagina++) {
+      if (pagina >= maxPaginas) throw new ErroGoogle(`${recurso} (limite de ${maxPaginas} páginas)`, 0);
+      const separador = caminho.includes("?") ? "&" : "?";
+      const url = `${BASE}${caminho}${token ? `${separador}pageToken=${encodeURIComponent(token)}` : ""}`;
+      const json = await obter(url, recurso);
+      // eslint-disable-next-line security/detect-object-injection -- `chave` é constante do chamador
+      const lista = json[chave];
+      if (Array.isArray(lista)) itens.push(...(lista as T[]));
+      token = typeof json.nextPageToken === "string" && json.nextPageToken !== "" ? json.nextPageToken : undefined;
+      if (!token) return itens;
+    }
+  }
+
+  return { listar };
+}
+
+export type ClienteGoogle = ReturnType<typeof criarClienteGoogle>;
+
+type UsuarioGoogle = {
+  id: string;
+  primaryEmail?: string;
+  name?: { fullName?: string };
+  suspended?: boolean;
+  archived?: boolean;
+  isAdmin?: boolean;
+  isDelegatedAdmin?: boolean;
+  isEnrolledIn2Sv?: boolean;
+  isEnforcedIn2Sv?: boolean;
+  lastLoginTime?: string;
+  creationTime?: string;
+  orgUnitPath?: string;
+  externalIds?: { type?: string; value?: string }[];
+  organizations?: { department?: string; title?: string; primary?: boolean }[];
+};
+
+type EventoAtividade = {
+  id?: { time?: string; uniqueQualifier?: string; applicationName?: string };
+  actor?: { email?: string; profileId?: string };
+  ipAddress?: string;
+  events?: { name?: string; type?: string; parameters?: { name?: string; value?: string; boolValue?: boolean }[] }[];
+};
+
+async function opcional<T>(avisos: string[], parte: string, fn: () => Promise<T>, padrao: T): Promise<T> {
+  try {
+    return await fn();
+  } catch (erro) {
+    if (erro instanceof ErroPermissaoGoogle) {
+      avisos.push(`${parte}: sem permissão no domínio`);
+      return padrao;
+    }
+    throw erro;
+  }
+}
+
+export async function coletarGoogle(cliente: ClienteGoogle, opcoes: { eventosDesde: Date; maxGruposComMembros?: number }): Promise<Snapshot> {
+  const avisos: string[] = [];
+
+  const usuarios = await cliente.listar<UsuarioGoogle>(
+    "/admin/directory/v1/users?customer=my_customer&maxResults=500&projection=full",
+    "users",
+    "usuários",
+  );
+  const contas: ContaColetada[] = usuarios.map((u) => {
+    const org = u.organizations?.find((o) => o.primary) ?? u.organizations?.[0];
+    const matricula = u.externalIds?.find((e) => e.type === "organization")?.value;
+    return {
+      idExterno: u.id,
+      login: emailOuNulo(u.primaryEmail),
+      email: emailOuNulo(u.primaryEmail),
+      nomeExibicao: texto(u.name?.fullName, 300),
+      tipo: "USUARIO",
+      habilitada: u.suspended === true || u.archived === true ? false : true,
+      ultimoLoginEm: data(u.lastLoginTime),
+      criadaNaOrigemEm: data(u.creationTime),
+      matricula: texto(matricula, 100),
+      departamento: texto(org?.department, 200),
+      cargo: texto(org?.title, 200),
+      mfaRegistrado: typeof u.isEnrolledIn2Sv === "boolean" ? u.isEnrolledIn2Sv : null,
+      // A Directory API não informa o tipo de segundo fator: fica desconhecido.
+      mfaResistentePhishing: null,
+      mfaMetodos: u.isEnrolledIn2Sv ? ["2sv"] : [],
+      dados: {
+        unidadeOrganizacional: texto(u.orgUnitPath, 300),
+        "2svObrigatorio": u.isEnforcedIn2Sv === true,
+        arquivada: u.archived === true,
+      },
+    };
+  });
+  const idsContas = new Set(contas.map((c) => c.idExterno));
+
+  // ── Grupos e membros ──────────────────────────────────────────────────────
+  const gruposGoogle = await opcional(
+    avisos,
+    "grupos",
+    () => cliente.listar<{ id: string; name?: string; email?: string }>("/admin/directory/v1/groups?customer=my_customer&maxResults=200", "groups", "grupos"),
+    [],
+  );
+  const limite = opcoes.maxGruposComMembros ?? 500;
+  if (gruposGoogle.length > limite) avisos.push(`membros lidos só nos primeiros ${limite} grupos`);
+  const grupos: GrupoColetado[] = [];
+  for (const [i, g] of gruposGoogle.entries()) {
+    const membros =
+      i < limite
+        ? (await cliente.listar<{ id?: string; type?: string }>(`/admin/directory/v1/groups/${encodeURIComponent(g.id)}/members?maxResults=200`, "members", "membros de grupo"))
+            .filter((m) => m.type === "USER" && typeof m.id === "string" && idsContas.has(m.id))
+            .map((m) => m.id as string)
+        : [];
+    grupos.push({ idExterno: g.id, nome: texto(g.name, 300) ?? g.id, email: emailOuNulo(g.email), tipo: "GOOGLE", membros });
+  }
+
+  // ── Roles de administrador ────────────────────────────────────────────────
+  const roles = await opcional(
+    avisos,
+    "roles de administrador",
+    () => cliente.listar<{ roleId?: string; roleName?: string; isSuperAdminRole?: boolean }>("/admin/directory/v1/customer/my_customer/roles?maxResults=100", "items", "roles"),
+    [],
+  );
+  const role = new Map(roles.filter((r) => r.roleId).map((r) => [String(r.roleId), r]));
+  const atribuicoes = await opcional(
+    avisos,
+    "atribuições de roles",
+    () =>
+      cliente.listar<{ roleId?: string; assignedTo?: string; scopeType?: string; orgUnitId?: string }>(
+        "/admin/directory/v1/customer/my_customer/roleassignments?maxResults=200",
+        "items",
+        "atribuições de roles",
+      ),
+    [],
+  );
+  const papeis: PapelColetado[] = [];
+  for (const a of atribuicoes) {
+    if (!a.assignedTo || !idsContas.has(a.assignedTo) || !a.roleId) continue;
+    const r = role.get(String(a.roleId));
+    papeis.push({
+      contaIdExterno: a.assignedTo,
+      papelIdExterno: String(a.roleId).slice(0, 255),
+      papelNome: texto(r?.roleName, 300) ?? String(a.roleId),
+      escopo: a.scopeType === "ORG_UNIT" ? `ou:${texto(a.orgUnitId, 400) ?? "?"}` : "/",
+      atribuicao: "ATIVA",
+      // Super Admin e roles de sistema que administram usuários ou segurança.
+      privilegiado: r?.isSuperAdminRole === true || /(_SEED_ADMIN_ROLE|USER_MANAGEMENT|SECURITY|GROUPS_ADMIN)/i.test(r?.roleName ?? ""),
+      terminaEm: null,
+    });
+  }
+  // Super admins aparecem também pelo campo isAdmin, mesmo sem ler as atribuições.
+  for (const u of usuarios) {
+    if (u.isAdmin && !papeis.some((p) => p.contaIdExterno === u.id && p.privilegiado)) {
+      papeis.push({ contaIdExterno: u.id, papelIdExterno: "super-admin", papelNome: "Super Admin", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null });
+    }
+  }
+
+  // ── Eventos: login e console de administração ─────────────────────────────
+  const inicio = encodeURIComponent(opcoes.eventosDesde.toISOString());
+  const eventos: EventoColetado[] = [];
+  const parametros = (e: NonNullable<EventoAtividade["events"]>[number]): Record<string, ValorSimples> => {
+    const saida = new Map<string, ValorSimples>();
+    for (const p of (e.parameters ?? []).slice(0, 10)) {
+      const nome = texto(p.name, 60);
+      if (nome) saida.set(nome, typeof p.boolValue === "boolean" ? p.boolValue : texto(p.value, 200));
+    }
+    return Object.fromEntries(saida);
+  };
+  const converter = async (aplicacao: "login" | "admin") => {
+    const atividades = await opcional(
+      avisos,
+      aplicacao === "login" ? "atividade de login" : "atividade do console de admin",
+      () => cliente.listar<EventoAtividade>(`/admin/reports/v1/activity/users/all/applications/${aplicacao}?startTime=${inicio}&maxResults=1000`, "items", `atividade ${aplicacao}`),
+      [],
+    );
+    for (const at of atividades) {
+      const quando = data(at.id?.time);
+      if (!quando) continue;
+      (at.events ?? []).slice(0, 5).forEach((e, n) => {
+        const nome = texto(e.name, 200) ?? "evento";
+        const falhou = /failure|suspicious/i.test(nome);
+        eventos.push({
+          idExterno: `${texto(at.id?.uniqueQualifier, 200) ?? quando.getTime()}:${n}`,
+          ocorridoEm: quando,
+          classeUid: aplicacao === "login" ? 3002 : /ROLE|PRIVILEGE/i.test(nome) ? 3005 : /USER/i.test(nome) ? 3001 : 6003,
+          atividade: nome,
+          resultado: aplicacao === "login" ? (falhou ? "FALHA" : nome === "login_success" ? "SUCESSO" : "DESCONHECIDO") : "SUCESSO",
+          atorIdExterno: texto(at.actor?.profileId, 255),
+          atorLogin: emailOuNulo(at.actor?.email),
+          alvo: null,
+          ip: ipOuNulo(at.ipAddress),
+          pais: null,
+          cidade: null,
+          aplicativo: aplicacao === "login" ? "Google Workspace" : "Console de administração",
+          fonte: aplicacao === "login" ? "GOOGLE_LOGIN" : "GOOGLE_ADMIN",
+          detalhes: parametros(e),
+        });
+      });
+    }
+  };
+  await converter("login");
+  await converter("admin");
+
+  // Licenças do Workspace exigem a Enterprise License Manager API (fora do escopo da Fase 1a).
+  return { contas, grupos, papeis, licencas: [], eventos, avisos };
+}

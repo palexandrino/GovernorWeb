@@ -1,0 +1,145 @@
+/**
+ * Dados FICTÍCIOS de demonstração (Empresa Demo) para os prints do README.
+ * Não é usado pelo produto. Exige um banco de laboratório vazio.
+ *
+ *   DATABASE_URL=... DATABASE_URL_MIGRATE=... npx tsx --conditions=react-server scripts/demo-seed.ts
+ */
+import "dotenv/config";
+import { Client } from "pg";
+import { comOrganizacao } from "@/lib/db/prisma";
+import { persistirSnapshot } from "@/lib/identidade/persistir";
+import { unificarPessoas } from "@/lib/identidade/unificar";
+import { recalcularPostura } from "@/lib/postura/avaliar";
+import type { ContaColetada, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
+
+const agora = new Date();
+const dias = (n: number) => new Date(agora.getTime() - n * 86_400_000);
+const horas = (n: number) => new Date(agora.getTime() - n * 3_600_000);
+const GA = "62e90394-69f5-4237-9190-012177145e10";
+const SEC = "194ae4cb-b126-40b2-bd5b-6091b380977d";
+const USR = "fe930be7-5e62-47db-91af-98c3a49a38b1";
+const dom = "empresa-demo.com.br";
+
+type P = { id: string; nome: string; login: string; mat?: string; dep: string; cargo: string; on?: boolean; ultimo?: number; mfa?: boolean | null; forte?: boolean; metodos?: string[]; tipo?: ContaColetada["tipo"]; email?: string };
+
+const pessoasMs: P[] = [
+  { id: "ms-ana", nome: "Ana Souza", login: "ana.souza", mat: "1001", dep: "Segurança da Informação", cargo: "Coordenadora de SI", ultimo: 0.1, mfa: true, forte: true, metodos: ["fido2SecurityKey", "microsoftAuthenticatorPush"] },
+  { id: "ms-bruno", nome: "Bruno Lima", login: "bruno.lima", mat: "1002", dep: "Infraestrutura", cargo: "Analista de Infraestrutura", ultimo: 0.3, mfa: false, metodos: [] },
+  { id: "ms-carla", nome: "Carla Mendes", login: "carla.mendes", mat: "1003", dep: "Financeiro", cargo: "Analista Financeira", ultimo: 128, mfa: true, metodos: ["microsoftAuthenticatorPush"] },
+  { id: "ms-diego", nome: "Diego Rocha", login: "diego.rocha", mat: "1004", dep: "Comercial", cargo: "Executivo de Contas", on: false, ultimo: 40, mfa: true, metodos: ["softwareOneTimePasscode"] },
+  { id: "ms-eduardo", nome: "Eduardo Nunes", login: "eduardo.nunes", mat: "1005", dep: "Tecnologia", cargo: "Desenvolvedor", ultimo: 1, mfa: true, metodos: ["microsoftAuthenticatorPush"] },
+  { id: "ms-fernanda", nome: "Fernanda Alves", login: "fernanda.alves", mat: "1006", dep: "Jurídico", cargo: "Advogada", ultimo: 2, mfa: true, forte: true, metodos: ["passKeyDeviceBound"] },
+  { id: "ms-gustavo", nome: "Gustavo Pires", login: "gustavo.pires", mat: "1007", dep: "Infraestrutura", cargo: "Gerente de TI", ultimo: 0.5, mfa: true, metodos: ["microsoftAuthenticatorPush", "sms"] },
+  { id: "ms-helena", nome: "Helena Castro", login: "helena.castro", mat: "1008", dep: "Recursos Humanos", cargo: "Analista de RH", ultimo: 3, mfa: true, metodos: ["microsoftAuthenticatorPush"] },
+  { id: "ms-igor", nome: "Igor Martins", login: "igor.martins", mat: "1009", dep: "Comercial", cargo: "Vendedor", ultimo: 95, mfa: false, metodos: [] },
+  { id: "ms-guest", nome: "Consultoria Parceira", login: "contato_parceira.test#EXT#@empresademo.onmicrosoft.com", email: "contato@parceira.test", dep: "", cargo: "", tipo: "CONVIDADO", ultimo: 210, mfa: null },
+];
+
+const pessoasGoogle: P[] = [
+  { id: "g-ana", nome: "Ana Souza", login: "ana.souza", dep: "Segurança da Informação", cargo: "Coordenadora de SI", ultimo: 0.2, mfa: true },
+  { id: "g-diego", nome: "Diego Rocha", login: "diego.rocha", dep: "Comercial", cargo: "Executivo de Contas", ultimo: 4, mfa: true },
+  { id: "g-eduardo", nome: "Eduardo Nunes", login: "eduardo.nunes", dep: "Tecnologia", cargo: "Desenvolvedor", ultimo: 1, mfa: true },
+  { id: "g-gustavo", nome: "Gustavo Pires", login: "gustavo.pires", dep: "Infraestrutura", cargo: "Gerente de TI", ultimo: 2, mfa: false },
+  { id: "g-joana", nome: "Joana Ribeiro", login: "joana.ribeiro", dep: "Marketing", cargo: "Analista de Marketing", ultimo: 6, mfa: true },
+];
+
+function conta(p: P, google: boolean): ContaColetada {
+  const email = p.email ?? `${p.login}@${dom}`;
+  return {
+    idExterno: p.id,
+    login: p.tipo === "CONVIDADO" ? p.login : email,
+    email,
+    nomeExibicao: p.nome,
+    tipo: p.tipo ?? "USUARIO",
+    habilitada: p.on ?? true,
+    ultimoLoginEm: p.ultimo === undefined ? null : horas(p.ultimo * 24),
+    criadaNaOrigemEm: dias(400),
+    matricula: google ? null : (p.mat ?? null),
+    departamento: p.dep || null,
+    cargo: p.cargo || null,
+    mfaRegistrado: p.mfa ?? null,
+    mfaResistentePhishing: google ? null : p.mfa === null || p.mfa === undefined ? null : p.forte === true,
+    mfaMetodos: google ? (p.mfa ? ["2sv"] : []) : (p.metodos ?? []),
+    dados: {},
+  };
+}
+
+function eventosLogin(): EventoColetado[] {
+  const e: EventoColetado[] = [];
+  const locais = [["Rio de Janeiro", "BR", "203.0.113.10"], ["São Paulo", "BR", "203.0.113.44"]] as const;
+  let n = 0;
+  for (const [i, p] of ["ms-ana", "ms-bruno", "ms-eduardo", "ms-gustavo", "ms-fernanda"].entries()) {
+    for (let k = 0; k < 6; k++) {
+      const [cidade, pais, ip] = locais[(i + k) % 2] ?? locais[0];
+      e.push({
+        idExterno: `si-${n++}`, ocorridoEm: horas(2 + k * 9 + i), classeUid: 3002, atividade: "Login", resultado: "SUCESSO",
+        atorIdExterno: p, atorLogin: null, alvo: null, ip, pais, cidade, aplicativo: ["Office 365", "Microsoft Teams", "Azure Portal", "SharePoint Online"][k % 4] ?? null,
+        fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 0 },
+      });
+    }
+  }
+  // Bruno: falhas seguidas de outro país, depois sucesso (vira detecção na Fase 1c).
+  for (let k = 0; k < 4; k++) e.push({ idExterno: `si-f${k}`, ocorridoEm: horas(30 + k * 0.1), classeUid: 3002, atividade: "Login", resultado: "FALHA", atorIdExterno: "ms-bruno", atorLogin: null, alvo: null, ip: "198.51.100.7", pais: "PT", cidade: "Lisboa", aplicativo: "Azure Portal", fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 50126, motivoFalha: "Senha inválida" } });
+  e.push({ idExterno: "au-1", ocorridoEm: horas(50), classeUid: 3005, atividade: "Add member to role", resultado: "SUCESSO", atorIdExterno: "ms-ana", atorLogin: `ana.souza@${dom}`, alvo: `bruno.lima@${dom}`, ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "RoleManagement" } });
+  e.push({ idExterno: "au-2", ocorridoEm: horas(70), classeUid: 3001, atividade: "Update user", resultado: "SUCESSO", atorIdExterno: "ms-ana", atorLogin: `ana.souza@${dom}`, alvo: `diego.rocha@${dom}`, ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "UserManagement" } });
+  return e;
+}
+
+async function main() {
+  const dona = new Client({ connectionString: process.env.DATABASE_URL_MIGRATE });
+  await dona.connect();
+  const org = (await dona.query("INSERT INTO organizacao (nome) VALUES ('Empresa Demo') RETURNING id")).rows[0].id as string;
+  const op = (await dona.query("SELECT operador_registrar_login('ENTRA', 'demo-ana', 'ana.souza@empresa-demo.com.br', 'Ana Souza') AS id")).rows[0].id as string;
+  const leitor = (await dona.query("SELECT operador_registrar_login('ENTRA', 'demo-igor', 'auditoria@empresa-demo.com.br', 'Auditoria Interna') AS id")).rows[0].id as string;
+  await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN'), ($1, $3, 'LEITOR')", [org, op, leitor]);
+  await dona.end();
+
+  const ctx = { organizacaoId: org, operadorId: op };
+  await comOrganizacao(ctx, async (tx) => {
+    const ms = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant Empresa Demo", identificadorExterno: "11111111-2222-3333-4444-555555555555" } });
+    const gg = await tx.conector.create({ data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace Empresa Demo", identificadorExterno: dom, configuracao: { adminDelegado: `admin@${dom}` } } });
+
+    const snapMs: Snapshot = {
+      contas: pessoasMs.map((p) => conta(p, false)),
+      grupos: [
+        { idExterno: "grp-ti", nome: "TI - Administradores", email: null, tipo: "SEGURANCA", membros: ["ms-ana", "ms-bruno", "ms-gustavo"] },
+        { idExterno: "grp-todos", nome: "Todos os colaboradores", email: `todos@${dom}`, tipo: "MICROSOFT_365", membros: pessoasMs.filter((p) => !p.tipo).map((p) => p.id) },
+        { idExterno: "grp-fin", nome: "Financeiro", email: null, tipo: "SEGURANCA", membros: ["ms-carla"] },
+      ],
+      papeis: [
+        { contaIdExterno: "ms-ana", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+        { contaIdExterno: "ms-gustavo", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+        { contaIdExterno: "ms-bruno", papelIdExterno: USR, papelNome: "User Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+        { contaIdExterno: "ms-ana", papelIdExterno: SEC, papelNome: "Security Administrator", escopo: "/", atribuicao: "ELEGIVEL", privilegiado: true, terminaEm: dias(-180) },
+        { contaIdExterno: "ms-eduardo", papelIdExterno: "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", papelNome: "Application Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      ],
+      licencas: pessoasMs.filter((p) => !p.tipo).map((p) => ({ contaIdExterno: p.id, skuId: "sku-e3", skuNome: "Microsoft 365 E3" })),
+      eventos: eventosLogin(),
+      avisos: [],
+    };
+    const snapGg: Snapshot = {
+      contas: pessoasGoogle.map((p) => conta(p, true)),
+      grupos: [{ idExterno: "gg-todos", nome: "todos@empresa-demo.com.br", email: `todos@${dom}`, tipo: "GOOGLE", membros: pessoasGoogle.map((p) => p.id) }],
+      papeis: [{ contaIdExterno: "g-gustavo", papelIdExterno: "super-admin", papelNome: "Super Admin", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null }],
+      licencas: [],
+      eventos: [
+        { idExterno: "gl-1", ocorridoEm: horas(5), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-diego", atorLogin: `diego.rocha@${dom}`, alvo: null, ip: "203.0.113.90", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
+        { idExterno: "gl-2", ocorridoEm: horas(8), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-ana", atorLogin: `ana.souza@${dom}`, alvo: null, ip: "203.0.113.10", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
+      ],
+      avisos: [],
+    };
+
+    await persistirSnapshot(tx, org, ms.id, snapMs, agora);
+    await persistirSnapshot(tx, org, gg.id, snapGg, agora);
+    await unificarPessoas(tx, org);
+    const postura = await recalcularPostura(tx, org, agora);
+    for (const [c, contas, eventos, avisos] of [[ms.id, snapMs.contas.length, snapMs.eventos.length, "roles elegíveis (PIM): sem permissão ou licença no tenant"], [gg.id, snapGg.contas.length, snapGg.eventos.length, ""]] as const) {
+      await tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: "CONCLUIDA", criadaEm: horas(26), iniciadaEm: horas(26), concluidaEm: horas(26), resumo: { contas, eventosNovos: Math.max(eventos - 3, 0), constatacoesAbertas: postura.abertas, duracaoSegundos: 19 } } });
+      await tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: "CONCLUIDA", criadaEm: horas(1), iniciadaEm: horas(1), concluidaEm: horas(1), resumo: { contas, eventosNovos: 3, constatacoesAbertas: postura.abertas, duracaoSegundos: 12, avisos } } });
+      await tx.conector.update({ where: { id: c }, data: { estado: "ATIVO", ultimaColetaEm: horas(1) } });
+    }
+  }, { timeoutMs: 120_000 });
+  console.log(JSON.stringify({ org, op }));
+}
+
+void main();
