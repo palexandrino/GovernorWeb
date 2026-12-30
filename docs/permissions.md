@@ -42,6 +42,16 @@ Os dois escopos de devices usam um **token separado**, pedido com os dois juntos
 
 A delegação usa um administrador do domínio informado no conector (`sub` do token) apenas para ler; nenhum escopo permite escrita.
 
+### Federação sem chave (coletor no Azure, issue #21)
+
+| Acesso | Para quê | Como revogar |
+| --- | --- | --- |
+| Pool e provedor OIDC de *Workload Identity Federation* aceitando só a identidade gerenciada do coletor (*attribute condition* obrigatória no `sub` e no `tid`) | Trocar o token do Entra do coletor por um token federado (`POST sts.googleapis.com/v1/token`) | IAM > Workload Identity Federation: desativar o provedor ou o pool |
+| Papel customizado só com `iam.serviceAccounts.signJwt` (ou *Service Account Token Creator*) na service account, só para o principal da identidade do coletor | Assinar a asserção da delegação com a chave gerenciada pelo Google (`POST iamcredentials.googleapis.com/.../serviceAccounts/<sa>:signJwt`) | IAM da service account: remover o papel do principal |
+| App do Entra usado como audiência, com *Assignment required* e só a identidade do coletor atribuída | Emitir o token que o provedor do pool aceita | Enterprise applications: remover a atribuição ou apagar o app |
+
+A allowlist só deixa passar `signJwt` com uma asserção de delegação: emissor service account, audiência `https://oauth2.googleapis.com/token`, só a lista exata de escopos somente leitura desta página, emissor igual à service account do caminho e validade de até 1 hora ancorada no relógio. Pedir assinatura de outro JWT (outra audiência, escopo de escrita, campo extra) é bloqueado antes de sair, e `generateAccessToken`, `signBlob` e outros métodos do IAM Credentials não estão liberados.
+
 ## Azure DevOps
 
 O conector usa **o mesmo app multi-tenant** do conector Microsoft, com o mesmo certificado, pedindo um token para o recurso do Azure DevOps (`499b84ac-1321-427f-aa17-267ca6975798/.default`). Não há PAT pessoal nem permissão nova no Graph. O acesso é dado **dentro da organização do DevOps**, ao service principal do app:

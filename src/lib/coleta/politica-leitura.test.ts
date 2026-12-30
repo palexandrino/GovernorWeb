@@ -155,3 +155,96 @@ describe("política somente leitura: o que é bloqueado", () => {
     bloqueia("GET", "https://graph.microsoft.com/v1.0/users/%252e%252e/me");
   });
 });
+
+describe("política: federação do Google sem chave (#21)", () => {
+  const SA = "gw@projeto.iam.gserviceaccount.com";
+  const URL_SIGN = `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signJwt`;
+  const agora = Math.floor(Date.now() / 1000);
+  const assercao = (extra: Record<string, unknown> = {}) => ({
+    iss: SA,
+    sub: "admin@empresa-demo.com.br",
+    aud: "https://oauth2.googleapis.com/token",
+    scope: "https://www.googleapis.com/auth/admin.directory.user.readonly https://www.googleapis.com/auth/admin.reports.audit.readonly",
+    iat: agora,
+    nbf: agora,
+    exp: agora + 300,
+    jti: "3f2b8c1e-6a4d-4e2f-9b7a-1c2d3e4f5a6b",
+    ...extra,
+  });
+  const corpo = (a: unknown) => JSON.stringify({ payload: JSON.stringify(a) });
+  const bloqueia = (c: string, motivo: RegExp | typeof ErroRequisicaoBloqueada) => expect(() => avaliarRequisicao("POST", URL_SIGN, c)).toThrow(motivo);
+
+  const AUD = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/governorweb/providers/azure-coletor";
+  const formSts = (extra: Record<string, string> = {}, sem: string[] = []) => {
+    const f = new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      audience: AUD,
+      scope: "https://www.googleapis.com/auth/cloud-platform",
+      requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      subject_token: "token-entra",
+      ...extra,
+    });
+    for (const k of sem) f.delete(k);
+    return f.toString();
+  };
+  const STS = "https://sts.googleapis.com/v1/token";
+
+  it("STS: só a troca documentada passa", () => {
+    expect(avaliarRequisicao("POST", STS, formSts()).tipo).toBe("token");
+    expect(() => avaliarRequisicao("POST", STS, formSts({ scope: "https://www.googleapis.com/auth/admin.directory.user" }))).toThrow(/scope/);
+    expect(() => avaliarRequisicao("POST", STS, formSts({ options: '{"userProject":"x"}' }))).toThrow(/fora do esperado/);
+    expect(() => avaliarRequisicao("POST", STS, formSts({ audience: "//evil.example/x" }))).toThrow(/audiência/);
+    expect(() => avaliarRequisicao("POST", STS, formSts({}, ["subject_token"]))).toThrow(/fora do esperado/);
+    expect(() => avaliarRequisicao("POST", STS, `${formSts()}&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform`)).toThrow(/repetido/);
+    expect(() => avaliarRequisicao("POST", STS, '{"a":1}')).toThrow(ErroRequisicaoBloqueada);
+  });
+
+  it("permite o signJwt de uma asserção de delegação somente leitura", () => {
+    const r = avaliarRequisicao("POST", URL_SIGN, corpo(assercao()));
+    expect(JSON.parse(JSON.parse(r.corpoParaEnvio ?? "{}").payload)).toEqual(assercao());
+  });
+
+  it("bloqueia signJwt com escopo de escrita, sem escopo ou de outra API", () => {
+    bloqueia(corpo(assercao({ scope: "https://www.googleapis.com/auth/admin.directory.user" })), ErroRequisicaoBloqueada);
+    bloqueia(corpo(assercao({ scope: "https://www.googleapis.com/auth/admin.directory.user.readonly https://www.googleapis.com/auth/gmail.send" })), /lista/);
+    bloqueia(corpo(assercao({ scope: "https://www.googleapis.com/auth/cloud-platform" })), /lista/);
+    bloqueia(corpo(assercao({ scope: "" })), /lista/);
+  });
+
+  it("bloqueia signJwt para outra audiência, validade longa, campo extra ou payload que não é JSON", () => {
+    bloqueia(corpo(assercao({ aud: "https://servico-qualquer.exemplo" })), ErroRequisicaoBloqueada);
+    bloqueia(corpo(assercao({ exp: agora + 7200 })), /1 hora/);
+    bloqueia(corpo(assercao({ admin: true })), ErroRequisicaoBloqueada);
+    bloqueia(JSON.stringify({ payload: "não é json" }), /JSON/);
+    bloqueia(JSON.stringify({ payload: JSON.stringify(assercao()), delegates: ["outra@x.iam.gserviceaccount.com"] }), ErroRequisicaoBloqueada);
+  });
+
+  it("bloqueia emissor diferente da service account do caminho, e caminho que não é service account", () => {
+    expect(() => avaliarRequisicao("POST", `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/outra@x.iam.gserviceaccount.com:signJwt`, corpo(assercao()))).toThrow(/emissor/);
+    expect(() => avaliarRequisicao("POST", `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/x@gmail.com:signJwt`, corpo(assercao({ iss: "x@gmail.com" })))).toThrow(ErroRequisicaoBloqueada);
+  });
+
+  it("bloqueia asserção fora da janela de tempo, escopo repetido ou separado por espaço duplo/tab", () => {
+    bloqueia(corpo(assercao({ iat: 1, nbf: 1, exp: 2 })), /janela|1 hora/);
+    bloqueia(corpo(assercao({ iat: agora + 86_400, nbf: agora + 86_400, exp: agora + 86_400 + 300 })), /janela/);
+    bloqueia(corpo(assercao({ iat: agora - 3000, nbf: agora - 3000, exp: agora - 2900 })), /janela/);
+    const um = "https://www.googleapis.com/auth/admin.directory.user.readonly";
+    bloqueia(corpo(assercao({ scope: `${um} ${um}` })), /lista/);
+    bloqueia(corpo(assercao({ scope: `${um}  https://www.googleapis.com/auth/admin.reports.audit.readonly` })), /lista/);
+    bloqueia(corpo(assercao({ scope: `${um}\thttps://www.googleapis.com/auth/admin.reports.audit.readonly` })), /lista/);
+    bloqueia(corpo(assercao({ scope: "https://www.googleapis.com/auth/admin...readonly" })), /lista/);
+  });
+
+  it("chave repetida no payload: vale a última, e o que sai é a asserção validada", () => {
+    const texto = JSON.stringify(assercao()).replace('"scope":', '"scope":"https://www.googleapis.com/auth/admin.directory.user","scope":');
+    const r = avaliarRequisicao("POST", URL_SIGN, JSON.stringify({ payload: texto }));
+    expect(JSON.parse(JSON.parse(r.corpoParaEnvio ?? "{}").payload).scope).toBe(assercao().scope);
+  });
+
+  it("bloqueia outros métodos do IAM Credentials e do STS", () => {
+    expect(() => avaliarRequisicao("POST", `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:generateAccessToken`, "{}")).toThrow(ErroRequisicaoBloqueada);
+    expect(() => avaliarRequisicao("POST", `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signBlob`, "{}")).toThrow(ErroRequisicaoBloqueada);
+    expect(() => avaliarRequisicao("POST", "https://sts.googleapis.com/v1/oauthtoken", "a=b")).toThrow(ErroRequisicaoBloqueada);
+  });
+});

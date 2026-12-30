@@ -50,6 +50,9 @@ const MUTACOES = [
   ["coletor recebe segredo do login do painel", (t) => {
     t.variables.segredosColetor = "[concat(createArray('database-url'), createArray('nextauth-secret'))]";
   }],
+  ["chave do Google vai para o coletor mesmo com federação", (t) => {
+    t.variables.segredosColetor = "[concat(createArray('database-url'), createArray('gw-google-sa-email', 'gw-google-sa-key-pem'))]";
+  }],
   ["Key Vault volta para access policies", (t) => {
     const cofre = lista(moduloBase(t).resources).find((r) => String(r.type).toLowerCase() === "microsoft.keyvault/vaults");
     cofre.properties.enableRbacAuthorization = false;

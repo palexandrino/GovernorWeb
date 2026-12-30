@@ -15,6 +15,7 @@
  * chaves duplicadas, variações de maiúsculas ou campos extras).
  */
 import { z } from "zod";
+import { ESCOPOS_PERMITIDOS_GOOGLE } from "./google/escopos";
 
 export type MetodoHttp = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
 
@@ -28,6 +29,10 @@ interface Regra {
   tipo: TipoRegra;
   /** Esquema do corpo JSON, obrigatório em toda regra do tipo "consulta". */
   esquemaCorpo?: z.ZodType;
+  /** Conferência extra que depende da URL e do corpo validado (devolve o motivo do bloqueio). */
+  conferir?: (url: URL, corpo: unknown) => string | null;
+  /** Para pedidos de token em formulário: confere os campos (devolve o motivo do bloqueio). */
+  conferirFormulario?: (form: URLSearchParams) => string | null;
 }
 
 export class ErroRequisicaoBloqueada extends Error {
@@ -96,6 +101,77 @@ const corpoCustos = z
   })
   .strict();
 
+/**
+ * signJwt do IAM Credentials (issue #21): a service account assina, com a chave gerenciada pelo
+ * Google, a asserção da delegação em todo o domínio. Sem este esquema a credencial federada
+ * poderia assinar qualquer JWT, inclusive com escopo de escrita. Só passa a asserção para o
+ * endpoint de token do Google, com escopos `admin.*.readonly` e validade de até 1 hora.
+ */
+const TOLERANCIA_RELOGIO_S = 300;
+const assercaoDelegacao = z
+  .object({
+    iss: z.string().regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/, "emissor da asserção não é uma service account"),
+    sub: z.string().email("sub da asserção precisa ser o e-mail do administrador delegado").max(320),
+    aud: z.literal("https://oauth2.googleapis.com/token"),
+    // Lista exata dos escopos somente leitura do GovernorWeb (google/escopos.ts), sem repetição.
+    scope: z
+      .string()
+      .max(2000)
+      .refine((s) => {
+        const lista = s.split(" ");
+        return lista.length > 0 && new Set(lista).size === lista.length && lista.every((e) => ESCOPOS_PERMITIDOS_GOOGLE.has(e));
+      }, "asserção com escopo fora da lista somente leitura do GovernorWeb"),
+    iat: z.number().int(),
+    nbf: z.number().int().optional(),
+    exp: z.number().int(),
+    jti: z.uuid().optional(),
+  })
+  .strict()
+  .refine((a) => a.exp > a.iat && a.exp - a.iat <= 3600, "asserção com validade acima de 1 hora")
+  // Ancorada no relógio: nada de asserção vencida nem pré-assinada para o futuro.
+  .refine((a) => {
+    const agora = Math.floor(Date.now() / 1000);
+    return Math.abs(a.iat - agora) <= TOLERANCIA_RELOGIO_S && a.exp > agora;
+  }, "asserção fora da janela de tempo (iat longe de agora ou exp no passado)");
+
+const corpoSignJwt = z
+  .object({
+    payload: z
+      .string()
+      .max(4000)
+      .transform((texto, ctx) => {
+        try {
+          return JSON.parse(texto) as unknown;
+        } catch {
+          ctx.addIssue({ code: "custom", message: "payload do signJwt não é JSON" });
+          return z.NEVER;
+        }
+      })
+      .pipe(assercaoDelegacao)
+      // O que sai é a asserção validada, re-serializada (nada além dos campos conhecidos).
+      .transform((a) => JSON.stringify(a)),
+  })
+  .strict();
+
+/** STS do Google: só a troca de token documentada, nenhum outro parâmetro. */
+function conferirTrocaSts(form: URLSearchParams): string | null {
+  const esperado = new Map([
+    ["grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"],
+    ["scope", "https://www.googleapis.com/auth/cloud-platform"],
+    ["requested_token_type", "urn:ietf:params:oauth:token-type:access_token"],
+    ["subject_token_type", "urn:ietf:params:oauth:token-type:jwt"],
+  ]);
+  const chaves = [...form.keys()];
+  if (new Set(chaves).size !== chaves.length) return "troca no STS com parâmetro repetido";
+  const permitidas = new Set([...esperado.keys(), "audience", "subject_token"]);
+  if (chaves.some((k) => !permitidas.has(k)) || chaves.length !== permitidas.size) return "troca no STS com parâmetros fora do esperado";
+  for (const [k, v] of esperado) if (form.get(k) !== v) return `troca no STS com ${k} inesperado`;
+  if (!/^\/\/iam\.googleapis\.com\/projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/.test(form.get("audience") ?? "")) {
+    return "troca no STS com audiência fora do formato do pool";
+  }
+  return null;
+}
+
 // ─── Regras ──────────────────────────────────────────────────────────────────
 
 const SEGMENTO = "[A-Za-z0-9._-]+";
@@ -139,11 +215,27 @@ const REGRAS: readonly Regra[] = [
     tipo: "token",
   },
   { host: "oauth2.googleapis.com", metodo: "POST", caminho: /^\/token$/, tipo: "token" },
+  // Federação sem chave (issue #21): troca do token do Entra no STS do Google...
+  {
+    host: "sts.googleapis.com",
+    metodo: "POST",
+    caminho: /^\/v1\/token$/,
+    tipo: "token",
+    conferirFormulario: conferirTrocaSts,
+  },
+  // ...e assinatura remota da asserção, só com payload de delegação somente leitura.
   {
     host: "iamcredentials.googleapis.com",
     metodo: "POST",
-    caminho: new RegExp(`^\\/v1\\/projects\\/-\\/serviceAccounts\\/${SEGMENTO}@${SEGMENTO}:signJwt$`),
+    caminho: /^\/v1\/projects\/-\/serviceAccounts\/[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com:signJwt$/,
     tipo: "token",
+    esquemaCorpo: corpoSignJwt,
+    // A service account do caminho é a que assina: precisa ser o emissor da asserção.
+    conferir: (url, corpo) => {
+      const sa = /serviceAccounts\/([^/:]+):signJwt$/.exec(url.pathname)?.[1];
+      const iss = (JSON.parse((corpo as { payload: string }).payload) as { iss?: string }).iss;
+      return sa && iss === sa ? null : "emissor da asserção diferente da service account do caminho";
+    },
   },
 
   // Google Workspace
@@ -253,6 +345,8 @@ export function avaliarRequisicao(metodo: string, urlBruta: string, corpo?: unkn
     if (!resultado.success) {
       throw new ErroRequisicaoBloqueada(resultado.error.issues[0]?.message ?? "corpo fora do esquema permitido");
     }
+    const motivo = regra.conferir?.(url, resultado.data);
+    if (motivo) throw new ErroRequisicaoBloqueada(motivo);
     return { url, metodo: "POST", tipo: regra.tipo, corpoParaEnvio: JSON.stringify(resultado.data) };
   }
 
@@ -260,6 +354,10 @@ export function avaliarRequisicao(metodo: string, urlBruta: string, corpo?: unkn
   if (regra.tipo === "token") {
     if (corpo !== undefined && typeof corpo !== "string") {
       throw new ErroRequisicaoBloqueada("pedido de token precisa de corpo em formulário");
+    }
+    if (regra.conferirFormulario) {
+      const motivo = corpo === undefined ? "pedido de token sem corpo" : regra.conferirFormulario(new URLSearchParams(corpo));
+      if (motivo) throw new ErroRequisicaoBloqueada(motivo);
     }
     return { url, metodo: "POST", tipo: regra.tipo, ...(corpo !== undefined ? { corpoParaEnvio: corpo } : {}) };
   }

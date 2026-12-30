@@ -38,8 +38,14 @@ param msKeyPem string = ''
 param googleSaEmail string = ''
 
 @secure()
-@description('Chave privada (PEM) da service account do Google. Vai só para o coletor.')
+@description('Chave privada (PEM) da service account do Google. Só sem federação; vai só para o coletor.')
 param googleSaKeyPem string = ''
+
+@description('Federação do Google sem chave (recomendado): //iam.googleapis.com/projects/NÚMERO/locations/global/workloadIdentityPools/POOL/providers/PROVEDOR.')
+param googleWifAudience string = ''
+
+@description('Application ID URI do app do Entra que o provedor do pool aceita como audiência (ex.: api://governorweb-google).')
+param googleWifRecursoEntra string = ''
 
 @description('false = só base e segredos (primeira etapa de infra/azure/implantar.sh, antes da migração).')
 param implantarAplicacao bool = true
@@ -100,6 +106,11 @@ resource identidade 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31
 
 var comColetor = !empty(imagemColetor)
 
+// Federação do Google pela metade falha no deploy, não na primeira coleta.
+var validacaoFederacao = !empty(googleWifAudience) && (empty(googleWifRecursoEntra) || !startsWith(googleWifAudience, '//iam.googleapis.com/projects/'))
+  ? fail('Com googleWifAudience (//iam.googleapis.com/projects/...), informe também googleWifRecursoEntra.')
+  : true
+
 // Identidade própria do coletor: só ela lê as credenciais dos tenants.
 resource identidadeColetor 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (comColetor) {
   name: '${prefixo}-coletor-id'
@@ -139,6 +150,7 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
     msKeyPem: msKeyPem
     googleSaEmail: googleSaEmail
     googleSaKeyPem: googleSaKeyPem
+    googleWifAudience: googleWifAudience
   }
 }
 
@@ -239,7 +251,8 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao) 
 var segredosColetor = concat(
   ['database-url'],
   empty(msClientId) ? [] : ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'],
-  empty(googleSaEmail) ? [] : ['gw-google-sa-email', 'gw-google-sa-key-pem']
+  empty(googleSaEmail) ? [] : ['gw-google-sa-email'],
+  empty(googleSaEmail) || !empty(googleWifAudience) ? [] : ['gw-google-sa-key-pem']
 )
 var variavelDoSegredo = {
   'database-url': 'DATABASE_URL'
@@ -249,6 +262,8 @@ var variavelDoSegredo = {
   'gw-google-sa-email': 'GW_GOOGLE_SA_EMAIL'
   'gw-google-sa-key-pem': 'GW_GOOGLE_SA_KEY_PEM'
 }
+
+var envSegredosColetor = [for nome in segredosColetor: { name: variavelDoSegredo[nome], secretRef: nome }]
 
 resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao && comColetor) {
   name: '${prefixo}-coletor'
@@ -278,7 +293,18 @@ resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicac
           name: 'coletor'
           image: imagemColetor
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: [for nome in segredosColetor: { name: variavelDoSegredo[nome], secretRef: nome }]
+          env: concat(
+            envSegredosColetor,
+            // Federação do Google: valores públicos (não são segredos) e o client ID da identidade
+            // gerenciada do coletor, usada para pedir o token do Entra que o STS do Google troca.
+            empty(googleWifAudience) || !validacaoFederacao
+              ? []
+              : [
+                  { name: 'GW_GOOGLE_WIF_AUDIENCE', value: googleWifAudience }
+                  { name: 'GW_GOOGLE_WIF_RECURSO_ENTRA', value: googleWifRecursoEntra }
+                  { name: 'GW_AZURE_CLIENT_ID', value: identidadeColetor!.properties.clientId }
+                ]
+          )
         }
       ]
       scale: { minReplicas: 1, maxReplicas: 1 }

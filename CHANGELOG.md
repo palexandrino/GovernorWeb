@@ -6,6 +6,24 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.3] - 2026-12-31 — Google sem chave
+
+### Adicionado
+- **Federação de identidade de carga de trabalho com o Google** (#21): no Azure, o coletor acessa o Workspace sem chave de service account. A identidade gerenciada do coletor obtém um token do Entra ID, o STS do Google troca por um token federado e a service account assina a asserção da delegação em todo o domínio com a chave gerenciada pelo próprio Google (`signJwt`). Com `GW_GOOGLE_WIF_AUDIENCE`, uma chave esquecida no ambiente é ignorada e o Bicep não grava chave do Google no Key Vault. A chave fica só como alternativa para rodar o coletor localmente.
+- Guia passo a passo da federação (`docs/onboarding.md`, seção 2.4) e mensagens de erro que apontam o passo que falta (token do Entra, STS ou papel Token Creator).
+
+### Segurança
+- **Exceção E6 encerrada no código**: nenhuma chave do Google fora do Google no caminho de produção. A validação ponta a ponta (Azure + Google reais) **ainda está pendente** e será feita no teste de laboratório (#33).
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - migração de chave para federação deixava a chave antiga viva no Key Vault: guia "Migrando de chave" e aviso no `implantar.sh`;
+  - o guia passou a exigir a *attribute condition* do pool (com `sub` e `tid`), trazer o comando para atribuir a identidade gerenciada ao app do Entra e recomendar papel customizado só com `iam.serviceAccounts.signJwt`;
+  - escopos do `signJwt` validados pela lista exata do GovernorWeb (sem repetição), emissor amarrado à service account do caminho e asserção ancorada no relógio;
+  - troca no STS só com os parâmetros documentados;
+  - federação pela metade falha no deploy;
+  - verificador de infra falha se a chave do Google chegar ao coletor com federação configurada.
+- **`signJwt` validado na allowlist** (T39): só passa uma asserção de delegação (emissor service account, audiência do endpoint de token, escopos `admin.*.readonly`, até 1 hora, sem campos extras nem `delegates`). `generateAccessToken`, `signBlob` e outros métodos do IAM Credentials continuam bloqueados; o STS só no `POST /v1/token`.
+- Pedido de token à identidade gerenciada restrito ao endpoint local da plataforma, com host conferido (exceção E7, por desenho).
+
 ## [0.2.0-alpha.2] - 2026-12-31 — coletor no Azure e Azure DevOps
 
 ### Adicionado

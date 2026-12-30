@@ -96,10 +96,23 @@ conferir_acesso_web() {
 }
 
 command -v jq > /dev/null || { echo "jq é necessário para conferir o acesso ao Key Vault." >&2; exit 1; }
+
+# Migração de chave para federação do Google: o deploy incremental não apaga o segredo antigo.
+avisar_chave_google_antiga() {
+  local cofre
+  [[ -n "${GW_GOOGLE_WIF_AUDIENCE:-}" ]] || return 0
+  cofre="$(cofre_id)"
+  [[ -n "$cofre" ]] || return 0
+  if az keyvault secret list --id "https://$(basename "$cofre").vault.azure.net" --query "[?name=='gw-google-sa-key-pem'] | [0].id" -o tsv 2>/dev/null | grep -q .; then
+    echo "AVISO: a federação do Google está configurada, mas o segredo gw-google-sa-key-pem ainda existe no Key Vault." >&2
+    echo "       Apague a chave no Google (IAM > Service account > Keys) e siga 'Migrando de chave' em docs/onboarding.md." >&2
+  fi
+}
 remover_acesso_cofre_inteiro
 com_nova_tentativa implantar_principal false base > /dev/null
 remover_acesso_cofre_inteiro
 conferir_acesso_web
+avisar_chave_google_antiga
 
 # ─── 2. Migração ─────────────────────────────────────────────────────────────
 if [[ -n "${GW_IMAGEM_MIGRACAO:-}" ]]; then

@@ -24,3 +24,6 @@ param msCertPem = readEnvironmentVariable('GW_MS_CERT_PEM', '')
 param msKeyPem = readEnvironmentVariable('GW_MS_KEY_PEM', '')
 param googleSaEmail = readEnvironmentVariable('GW_GOOGLE_SA_EMAIL', '')
 param googleSaKeyPem = readEnvironmentVariable('GW_GOOGLE_SA_KEY_PEM', '')
+// Federação sem chave (recomendado; ver docs/onboarding.md). Com ela, GW_GOOGLE_SA_KEY_PEM é ignorada.
+param googleWifAudience = readEnvironmentVariable('GW_GOOGLE_WIF_AUDIENCE', '')
+param googleWifRecursoEntra = readEnvironmentVariable('GW_GOOGLE_WIF_RECURSO_ENTRA', '')
