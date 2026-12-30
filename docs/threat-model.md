@@ -21,7 +21,9 @@ Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atu
 5. GovernorWeb → destinos de saída (SIEM, webhook, ticket)
 6. Operador do deploy → Azure (Resource Manager, Key Vault, tarefas de banco)
 
-## Análise STRIDE (Fases 0 e 1a)
+O diagrama de onde fica cada segredo, em relação a essas fronteiras, está em [arquitetura.md](arquitetura.md#onde-fica-cada-segredo).
+
+## Análise STRIDE (Fases 0 e 1a, v0.1.1)
 
 | # | Fronteira | Ameaça | Categoria | Mitigação | Estado |
 | --- | --- | --- | --- | --- | --- |
@@ -54,4 +56,7 @@ Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atu
 | T28 | 3 | Coleta que voltou para a fila roda em dois processos e um grava por cima do outro | Tampering | Lock por conector na gravação; encerramento só grava se a tentativa ainda for a vigente | Fase 1a |
 | T29 | 2 | Site externo dispara a exportação da timeline com o cookie da vítima | Spoofing / Repudiation | Exportação exige `Sec-Fetch-Site: same-origin` | Fase 1a |
 | T30 | 2 | Processo web comprometido lê as chaves dos tenants | Information disclosure | Chaves só no `.env.coletor` (e no segredo do container do coletor); a web recebe apenas o client ID público | Fase 1a |
+| T31 | 3 | Tabela de heartbeat (global) expõe nomes de máquina do coletor a todas as organizações | Information disclosure | A aplicação só lê a tabela para mostrar "ativo" ou "sem sinal"; o nome da instância nunca vai para a tela; escrita só pela função `coletor_heartbeat` (no máximo 50 instâncias), sem INSERT/DELETE direto | v0.1.1 |
+| T32 | 2 | Parâmetros de filtro da timeline usados para injeção ou para burlar a RLS | Tampering / Information disclosure | Filtros validados com Zod (tamanho máximo, IP com `isIP`, datas, enums) e passados ao Prisma como parâmetros; consulta dentro de `comOrganizacao` com a política de timeline; filtros registrados na auditoria; "sobre a pessoa" só casa alvo do tipo usuário no mesmo conector da conta, para não atribuir a ela eventos de grupos, apps ou de outro tenant | v0.1.1 |
+| T33 | 3 | Teste de acesso usado para martelar o provedor ou mascarar falhas | Denial of service | Mesmo limite das coletas (10 por 10 minutos por operador) e uma coleta ativa por conector; teste faz uma leitura só e fica no histórico e na auditoria (`CONECTOR_TESTADO`) | v0.1.1 |
 | T16 | 2 | Membro LEITOR se promove ou lê o segredo MFA de outro | Elevation / Information disclosure | Escrita em `membro` exige ADMIN pela própria RLS; MFA em tabela visível só ao dono | Fase 0 |

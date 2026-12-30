@@ -89,6 +89,31 @@ async function lerFonte(
   throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
 }
 
+/**
+ * Teste de acesso (modo TESTE): obtém o token e faz UMA leitura mínima, sem paginar
+ * nem gravar nada. Confirma credencial da plataforma, consentimento e escopos.
+ */
+async function testarAcesso(
+  conector: { tipo: string; identificadorExterno: string; configuracao: unknown },
+  deps: Dependencias,
+): Promise<string> {
+  if (conector.tipo === "MICROSOFT") {
+    const credencial = credencialMicrosoft();
+    const token = tokenEmCache(() => obterTokenGraph(conector.identificadorExterno, credencial, deps.fetchImpl));
+    await criarClienteGraph({ token, fetchImpl: deps.fetchImpl }).obterUm("/v1.0/users?$select=id&$top=1", "usuários");
+    return "token obtido e leitura de usuários permitida no tenant";
+  }
+  if (conector.tipo === "GOOGLE") {
+    const admin = (conector.configuracao as { adminDelegado?: unknown } | null)?.adminDelegado;
+    if (typeof admin !== "string") throw new ErroCredencial("conector Google sem o e-mail do administrador delegado");
+    const credencial = credencialGoogle();
+    const token = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl));
+    await criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }).obterUm("/admin/directory/v1/users?customer=my_customer&maxResults=1", "usuários");
+    return "token obtido por delegação e leitura de usuários permitida no domínio";
+  }
+  throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
+}
+
 type Tx = Parameters<Parameters<typeof comOrganizacao>[1]>[0];
 
 async function garantirVigente(tx: Tx, coleta: Coleta) {
@@ -105,13 +130,39 @@ async function encerrar(tx: Tx, coleta: Coleta, data: { estado: "CONCLUIDA" | "F
 export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao): Promise<"CONCLUIDA" | "FALHOU"> {
   const ctx = { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId };
   const inicio = Date.now();
+  let modo = "COMPLETA";
   try {
-    const conector = await comOrganizacao(ctx, (tx) =>
-      tx.conector.findUniqueOrThrow({
+    const lido = await comOrganizacao(ctx, async (tx) => ({
+      conector: await tx.conector.findUniqueOrThrow({
         where: { id: coleta.conectorId },
         select: { tipo: true, identificadorExterno: true, configuracao: true, ultimaColetaEm: true },
       }),
-    );
+      modo: (await tx.coleta.findUniqueOrThrow({ where: { id: coleta.coletaId }, select: { modo: true } })).modo,
+    }));
+    const conector = lido.conector;
+    modo = lido.modo;
+
+    if (modo === "TESTE") {
+      const verificado = await testarAcesso(conector, deps);
+      await comOrganizacao(ctx, async (tx) => {
+        await garantirVigente(tx, coleta);
+        const agora = deps.agora();
+        await encerrar(tx, coleta, { estado: "CONCLUIDA", concluidaEm: agora, resumo: { teste: true, verificado, duracaoSegundos: Math.round((Date.now() - inicio) / 1000) }, erro: null });
+        // Teste não é coleta: não mexe no conector (estado, último erro ou última coleta).
+        // O resultado fica só no histórico; assim um teste não esconde a falha de uma coleta real.
+        await registrarAuditoria(tx, {
+          organizacaoId: coleta.organizacaoId,
+          operadorId: coleta.operadorId,
+          acao: "CONECTOR_TESTADO",
+          alvoTipo: "conector",
+          alvoId: coleta.conectorId,
+          detalhes: { resultado: "ok" },
+        });
+      });
+      log.info("teste de acesso concluído", { coletaId: coleta.coletaId, conectorId: coleta.conectorId });
+      return "CONCLUIDA";
+    }
+
     const snapshot = await lerFonte(conector, deps);
 
     await comOrganizacao(
@@ -160,6 +211,17 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
     try {
       await comOrganizacao(ctx, async (tx) => {
         await encerrar(tx, coleta, { estado: "FALHOU", concluidaEm: deps.agora(), erro: mensagem });
+        if (modo === "TESTE") {
+          await registrarAuditoria(tx, {
+            organizacaoId: coleta.organizacaoId,
+            operadorId: coleta.operadorId,
+            acao: "CONECTOR_TESTADO",
+            alvoTipo: "conector",
+            alvoId: coleta.conectorId,
+            detalhes: { resultado: "falha", erro: mensagem },
+          });
+          return;
+        }
         await tx.conector.update({ where: { id: coleta.conectorId }, data: { estado: "ERRO", ultimoErro: mensagem } });
         await registrarAuditoria(tx, {
           organizacaoId: coleta.organizacaoId,

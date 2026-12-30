@@ -298,6 +298,8 @@ model Coleta {
   tentativas    Int       @default(0)
   resumo        Json      @default("{}")
   erro          String?
+  /// COMPLETA (coleta normal) ou TESTE (só valida token e consentimento, sem gravar).
+  modo          String    @default("COMPLETA")
 
   conector Conector @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
 
@@ -327,4 +329,14 @@ model Constatacao {
 
   @@unique([organizacaoId, regra, chave])
   @@map("constatacao")
+}
+
+/// Heartbeat das instâncias do coletor (metadado operacional global, sem dado de organização).
+model ColetorInstancia {
+  instancia  String   @id
+  versao     String   @default("")
+  iniciadoEm DateTime @default(now()) @map("iniciado_em") @db.Timestamptz(6)
+  vistoEm    DateTime @default(now()) @map("visto_em") @db.Timestamptz(6)
+
+  @@map("coletor_instancia")
 }

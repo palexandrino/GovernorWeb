@@ -17,7 +17,9 @@ const globalParaPrisma = globalThis as unknown as { prismaBase?: PrismaClient };
 function criarCliente(): PrismaClient {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL não configurada.");
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+  // Sessão sempre em UTC: o adapter descarta o offset ao ler timestamptz, então um
+  // servidor com outro fuso padrão deslocaria as datas geradas pelo banco (now()).
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url, options: "-c TimeZone=UTC" }) });
 }
 
 /**
@@ -71,6 +73,11 @@ export async function reivindicarColeta(): Promise<{ coletaId: string; organizac
   const l = linhas[0];
   if (!l?.coleta_id) return null;
   return { coletaId: l.coleta_id, organizacaoId: l.organizacao_id, conectorId: l.conector_id, operadorId: l.operador_id, tentativa: l.tentativa };
+}
+
+/** Heartbeat do coletor (issue #35): a tela mostra se há coletor vivo. */
+export async function registrarHeartbeat(instancia: string, versao: string): Promise<void> {
+  await base().$executeRaw`SELECT coletor_heartbeat(${instancia}, ${versao})`;
 }
 
 /** Retenção da timeline em todas as organizações (agendada pelo coletor). */

@@ -11,7 +11,9 @@ import { config } from "dotenv";
 // .env.coletor primeiro (chaves dos tenants, só do coletor); .env completa o que faltar no desenvolvimento.
 config({ path: process.env.GW_ENV_FILE ?? ".env.coletor", quiet: true });
 config({ quiet: true });
-import { aplicarRetencaoGeral, reivindicarColeta } from "@/lib/db/prisma";
+import { hostname } from "node:os";
+import { aplicarRetencaoGeral, registrarHeartbeat, reivindicarColeta } from "@/lib/db/prisma";
+import { HEARTBEAT_MS } from "@/lib/coleta/operacao";
 import { executarColeta } from "@/lib/coleta/executar";
 import { log } from "@/lib/log";
 
@@ -20,6 +22,20 @@ const INTERVALO_MS = Math.max(Number(process.env.GW_COLETOR_INTERVALO_MS ?? 15_0
 const RETENCAO_MS = Math.max(Number(process.env.GW_RETENCAO_INTERVALO_MS ?? 3_600_000), 60_000);
 let encerrar = false;
 let ultimaRetencao = 0;
+let ultimoHeartbeat = 0;
+// Identifica a instância (host e processo); a tela nunca mostra esse nome.
+const INSTANCIA = `${hostname()}:${process.pid}`.slice(0, 120);
+const VERSAO = process.env.npm_package_version ?? "";
+
+async function heartbeatSeVencido() {
+  if (Date.now() - ultimoHeartbeat < HEARTBEAT_MS) return;
+  ultimoHeartbeat = Date.now();
+  try {
+    await registrarHeartbeat(INSTANCIA, VERSAO);
+  } catch (erro) {
+    log.erro("falha no heartbeat", { erro: erro instanceof Error ? erro.name : "desconhecido" });
+  }
+}
 
 async function retencaoSeVencida() {
   if (Date.now() - ultimaRetencao < RETENCAO_MS) return;
@@ -37,6 +53,9 @@ process.on("SIGINT", () => (encerrar = true));
 
 async function principal() {
   log.info("coletor iniciado", { intervaloMs: INTERVALO_MS });
+  // Heartbeat independente do laço: uma coleta longa não deixa o painel achar que o coletor parou.
+  void heartbeatSeVencido();
+  setInterval(() => void heartbeatSeVencido(), HEARTBEAT_MS / 2).unref();
   while (!encerrar) {
     await retencaoSeVencida();
     try {

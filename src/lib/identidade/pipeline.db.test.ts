@@ -354,3 +354,85 @@ describe("correções da revisão de segurança", () => {
     expect(r.rows.map((x: { proname: string }) => x.proname)).toEqual([]);
   });
 });
+
+describe("v0.1.1: teste de acesso e heartbeat", () => {
+  async function pegar(coletaId: string) {
+    for (let i = 0; i < 50; i++) {
+      const c = await reivindicarColeta();
+      if (!c) return null;
+      if (c.coletaId === coletaId) return c;
+    }
+    return null;
+  }
+
+  it("modo TESTE faz só token + uma leitura, não grava contas nem mexe na última coleta", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    process.env.GW_GOOGLE_SA_EMAIL = "governorweb@projeto-demo.iam.gserviceaccount.com";
+    process.env.GW_GOOGLE_SA_KEY_PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+    const antes = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      contas: await tx.conta.count({ where: { conectorId: conectorGoogle } }),
+      ultima: (await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { ultimaColetaEm: true } })).ultimaColetaEm,
+      estado: (await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { estado: true } })).estado,
+    }));
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin, modo: "TESTE" } })).id);
+    const pega = await pegar(coletaId);
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
+    expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("CONCLUIDA");
+
+    // Uma chamada de token e UMA leitura de usuários (sem paginar, sem grupos, sem atividade).
+    expect(chamadas.map((c) => `${c.metodo} ${new URL(c.url).pathname}`)).toEqual(["POST /token", "GET /admin/directory/v1/users"]);
+    expect(new URL(chamadas[1]!.url).searchParams.get("maxResults")).toBe("1");
+
+    const depois = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      contas: await tx.conta.count({ where: { conectorId: conectorGoogle } }),
+      conector: await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { ultimaColetaEm: true, estado: true } }),
+      coleta: await tx.coleta.findUniqueOrThrow({ where: { id: coletaId }, select: { estado: true, resumo: true } }),
+      auditoria: await tx.registroAuditoria.count({ where: { acao: "CONECTOR_TESTADO", alvoId: conectorGoogle } }),
+    }));
+    expect(depois.contas).toBe(antes.contas);
+    expect(depois.conector.ultimaColetaEm?.getTime()).toBe(antes.ultima?.getTime());
+    // Teste não altera o estado do conector (não esconde a falha de uma coleta real).
+    expect(depois.conector.estado).toBe(antes.estado);
+    expect(depois.coleta).toMatchObject({ estado: "CONCLUIDA", resumo: { teste: true } });
+    expect(depois.auditoria).toBe(1);
+  });
+
+  it("modo TESTE com permissão negada falha com mensagem segura, sem mexer no conector, e audita o teste", async () => {
+    const estadoAntes = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { estado: true } })).estado);
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin, modo: "TESTE" } })).id);
+    const pega = await pegar(coletaId);
+    const { fetchFalso } = criarFetchFalso({ ...rotasGoogle, "GET admin.googleapis.com/admin/directory/v1/users": { status: 403, corpo: { error: "detalhe interno do provedor" } } });
+    expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      coleta: await tx.coleta.findUniqueOrThrow({ where: { id: coletaId }, select: { erro: true } }),
+      conector: await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { estado: true } }),
+      auditoria: await tx.registroAuditoria.findFirst({ where: { acao: "CONECTOR_TESTADO", alvoId: conectorGoogle }, orderBy: { criadoEm: "desc" }, select: { detalhes: true } }),
+    }));
+    expect(r.coleta.erro).not.toContain("detalhe interno");
+    expect(r.conector.estado).toBe(estadoAntes);
+    expect(r.auditoria?.detalhes).toMatchObject({ resultado: "falha" });
+  });
+
+  it("heartbeat: no máximo 50 instâncias", async () => {
+    await dona.query("DELETE FROM coletor_instancia");
+    for (let i = 0; i < 50; i++) await app.query("SELECT coletor_heartbeat($1, '')", [`limite-${i}`]);
+    await expect(app.query("SELECT coletor_heartbeat('mais-uma', '')")).rejects.toThrow(/limite/);
+    // Instância já registrada continua podendo renovar o sinal.
+    await app.query("SELECT coletor_heartbeat('limite-0', '')");
+    await dona.query("DELETE FROM coletor_instancia");
+  });
+
+  it("heartbeat: a aplicação registra pela função e lê, mas não escreve direto na tabela", async () => {
+    await app.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
+    await app.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
+    const r = await app.query("SELECT count(*)::int AS n, max(visto_em) AS visto FROM coletor_instancia WHERE instancia = 'teste-host:1'");
+    expect(r.rows[0].n).toBe(1);
+    // Regressão: data gerada pelo banco (now()) lida pelo Prisma tem de bater com o relógio,
+    // mesmo quando o servidor usa outro fuso padrão (a conexão fixa TimeZone=UTC).
+    const lido = await comOrganizacao(ctxAdmin(), (tx) => tx.coletorInstancia.findUniqueOrThrow({ where: { instancia: "teste-host:1" } }));
+    expect(Math.abs(lido.vistoEm.getTime() - Date.now())).toBeLessThan(60_000);
+    await expect(app.query("INSERT INTO coletor_instancia (instancia) VALUES ('invasor')")).rejects.toThrow();
+    await expect(app.query("DELETE FROM coletor_instancia")).rejects.toThrow();
+  });
+});

@@ -67,7 +67,9 @@ export function criarClienteGraph(opcoes: OpcoesGraph) {
     return itens;
   }
 
-  return { listar };
+  /** Uma leitura só (sem paginar): usada no teste de acesso do conector. */
+  const obterUm = (caminho: string, recurso: string) => obter(`${BASE}${caminho}`, recurso);
+  return { listar, obterUm };
 }
 
 export type ClienteGraph = ReturnType<typeof criarClienteGraph>;
