@@ -34,7 +34,14 @@ export default async function VisaoGeral() {
       tx.coleta.groupBy({ by: ["conectorId"], where: { estado: "CONCLUIDA", modo: "COMPLETA" }, _max: { concluidaEm: true } }),
       tx.coletorInstancia.aggregate({ _max: { vistoEm: true } }),
     ]);
-    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal };
+    // Fase 1b: aplicativos e devices (contados pelas constatações abertas, mesma fonte da postura).
+    const [aplicativos, credenciaisAtencao, dispositivos, dispositivosRisco] = await Promise.all([
+      tx.aplicativo.count(),
+      tx.constatacao.count({ where: { resolvidaEm: null, regra: { in: ["CREDENCIAL_VENCIDA", "CREDENCIAL_VENCENDO"] } } }),
+      tx.dispositivo.count({ where: { habilitado: { not: false } } }),
+      tx.dispositivo.count({ where: { habilitado: { not: false }, OR: [{ criptografado: false }, { conformidade: "NAO_CONFORME" }] } }),
+    ]);
+    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal, aplicativos, credenciaisAtencao, dispositivos, dispositivosRisco };
   });
 
   const agora = new Date();
@@ -48,11 +55,13 @@ export default async function VisaoGeral() {
     { titulo: "Contas", valor: dados.contas, nota: `${dados.conectores.length} ${dados.conectores.length === 1 ? "fonte conectada" : "fontes conectadas"}`, href: "/conectores" },
     { titulo: "Contas privilegiadas", valor: dados.privilegiadas, nota: dados.semMfaAdmins ? `${dados.semMfaAdmins} sem MFA` : "Todas com MFA registrado", href: "/postura" },
     { titulo: "Constatações abertas", valor: totalAbertas, nota: `${contagem.get("CRITICA") ?? 0} críticas · ${contagem.get("ALTA") ?? 0} altas`, href: "/postura" },
+    { titulo: "Aplicativos com credencial", valor: dados.aplicativos, nota: dados.credenciaisAtencao ? `${dados.credenciaisAtencao} credenciais vencidas ou vencendo` : "Nenhuma credencial vencendo em 30 dias", href: "/aplicativos" },
+    { titulo: "Devices", valor: dados.dispositivos, nota: dados.dispositivosRisco ? `${dados.dispositivosRisco} sem criptografia ou fora de conformidade` : "Nenhum com risco apontado", href: "/dispositivos" },
   ];
 
   return (
     <main className="mx-auto max-w-6xl space-y-8 px-6 py-10">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cartoes.map((c) => (
           <Link key={c.titulo} href={c.href} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 transition-colors hover:border-slate-600">
             <p className="text-xs font-semibold uppercase tracking-wider text-marca-400">{c.titulo}</p>

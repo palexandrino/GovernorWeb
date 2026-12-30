@@ -15,7 +15,7 @@ import { credencialGoogle, credencialMicrosoft, ErroCredencial } from "./credenc
 import { ErroToken, obterTokenGraph, type TokenAcesso } from "./microsoft/token";
 import { criarClienteGraph, ErroGraph, ErroPermissaoGraph } from "./microsoft/graph";
 import { coletarMicrosoft } from "./microsoft/coletor";
-import { obterTokenGoogle } from "./google/token";
+import { ESCOPOS_DISPOSITIVOS_GOOGLE, obterTokenGoogle } from "./google/token";
 import { coletarGoogle, criarClienteGoogle, ErroGoogle, ErroPermissaoGoogle } from "./google/coletor";
 import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
@@ -77,14 +77,18 @@ async function lerFonte(
   if (conector.tipo === "MICROSOFT") {
     const credencial = credencialMicrosoft();
     const token = tokenEmCache(() => obterTokenGraph(conector.identificadorExterno, credencial, deps.fetchImpl));
-    return coletarMicrosoft(criarClienteGraph({ token, fetchImpl: deps.fetchImpl }), { eventosDesde });
+    return coletarMicrosoft(criarClienteGraph({ token, fetchImpl: deps.fetchImpl }), { eventosDesde, tenantId: conector.identificadorExterno });
   }
   if (conector.tipo === "GOOGLE") {
     const admin = (conector.configuracao as { adminDelegado?: unknown } | null)?.adminDelegado;
     if (typeof admin !== "string") throw new ErroCredencial("conector Google sem o e-mail do administrador delegado");
     const credencial = credencialGoogle();
     const token = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl));
-    return coletarGoogle(criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }), { eventosDesde });
+    const tokenDispositivos = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl, ESCOPOS_DISPOSITIVOS_GOOGLE));
+    return coletarGoogle(criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }), {
+      eventosDesde,
+      clienteDispositivos: () => criarClienteGoogle({ token: tokenDispositivos, fetchImpl: deps.fetchImpl }),
+    });
   }
   throw new ErroCredencial(`conector do tipo ${conector.tipo} chega na Fase 1b`);
 }

@@ -13,6 +13,7 @@ import {
   type PapelColetado,
   type Snapshot,
   type ValorSimples,
+  type DispositivoColetado,
 } from "../tipos";
 
 export class ErroPermissaoGoogle extends Error {
@@ -115,7 +116,81 @@ async function opcional<T>(avisos: string[], parte: string, fn: () => Promise<T>
   }
 }
 
-export async function coletarGoogle(cliente: ClienteGoogle, opcoes: { eventosDesde: Date; maxGruposComMembros?: number }): Promise<Snapshot> {
+// ─── Devices (issue #19) ───────────────────────────────────────────────────────
+type MovelGoogle = {
+  resourceId?: string;
+  model?: string;
+  os?: string;
+  type?: string;
+  status?: string;
+  lastSync?: string;
+  email?: string[];
+  encryptionStatus?: string;
+};
+type ChromeGoogle = { deviceId?: string; model?: string; osVersion?: string; status?: string; lastSync?: string; annotatedUser?: string; recentUsers?: { email?: string }[] };
+
+const emails = (lista: (string | undefined)[]) =>
+  [...new Set(lista.map((e) => emailOuNulo(e)).filter((e): e is string => Boolean(e)))].slice(0, 20);
+
+async function coletarDispositivosGoogle(cliente: ClienteGoogle): Promise<DispositivoColetado[]> {
+  const moveis = await cliente.listar<MovelGoogle>(
+    // fields: só o que o GovernorWeb usa (sem IMEI, serial, MAC, apps instalados — minimização LGPD).
+    "/admin/directory/v1/customer/my_customer/devices/mobile?projection=FULL&maxResults=100&fields=nextPageToken,mobiledevices(resourceId,model,os,type,status,lastSync,email,encryptionStatus)",
+    "mobiledevices",
+    "devices móveis",
+  );
+  const chromes = await cliente.listar<ChromeGoogle>(
+    "/admin/directory/v1/customer/my_customer/devices/chromeos?projection=BASIC&maxResults=200&fields=nextPageToken,chromeosdevices(deviceId,model,osVersion,status,lastSync,annotatedUser)",
+    "chromeosdevices",
+    "devices ChromeOS",
+  );
+  const lista: DispositivoColetado[] = [];
+  for (const d of moveis) {
+    if (!d.resourceId) continue;
+    lista.push({
+      idExterno: `movel:${d.resourceId}`.slice(0, 255),
+      nome: texto(d.model, 300),
+      sistema: texto(d.os, 100) ?? texto(d.type, 100),
+      versaoSistema: null,
+      origem: "GOOGLE_MOVEL",
+      vinculo: texto(d.type, 60),
+      conformidade: "DESCONHECIDA",
+      gerenciado: true,
+      criptografado: d.encryptionStatus ? d.encryptionStatus.toLowerCase() === "encrypted" : null,
+      habilitado: d.status ? d.status === "APPROVED" : null,
+      ultimoContatoEm: data(d.lastSync),
+      contas: emails(d.email ?? []),
+    });
+  }
+  for (const d of chromes) {
+    if (!d.deviceId) continue;
+    lista.push({
+      idExterno: `chromeos:${d.deviceId}`.slice(0, 255),
+      nome: texto(d.model, 300),
+      sistema: "ChromeOS",
+      versaoSistema: texto(d.osVersion, 100),
+      origem: "GOOGLE_CHROMEOS",
+      vinculo: "Gerenciado pelo Google",
+      conformidade: "DESCONHECIDA",
+      gerenciado: true,
+      criptografado: null,
+      habilitado: d.status ? d.status === "ACTIVE" : null,
+      ultimoContatoEm: data(d.lastSync),
+      contas: emails([d.annotatedUser, ...(d.recentUsers ?? []).map((u) => u.email)]),
+    });
+  }
+  return lista;
+}
+
+export async function coletarGoogle(
+  cliente: ClienteGoogle,
+  opcoes: {
+    eventosDesde: Date;
+    maxGruposComMembros?: number;
+    /** Cliente com o token dos escopos de devices (pedido à parte; falha vira aviso). */
+    clienteDispositivos?: () => ClienteGoogle;
+  },
+): Promise<Snapshot> {
   const avisos: string[] = [];
 
   const usuarios = await cliente.listar<UsuarioGoogle>(
@@ -259,5 +334,30 @@ export async function coletarGoogle(cliente: ClienteGoogle, opcoes: { eventosDes
   await converter("admin");
 
   // Licenças do Workspace exigem a Enterprise License Manager API (fora do escopo da Fase 1a).
-  return { contas, grupos, papeis, licencas: [], eventos, avisos };
+  // undefined = inventário não lido nesta coleta (a persistência não mexe nos devices já salvos);
+  // [] seria "não há devices" e apagaria o inventário.
+  let dispositivos: DispositivoColetado[] | undefined;
+  if (opcoes.clienteDispositivos) {
+    try {
+      dispositivos = await coletarDispositivosGoogle(opcoes.clienteDispositivos());
+    } catch (erro) {
+      // Token recusado (escopo não autorizado na delegação) ou 403: só o inventário fica de fora.
+      if (erro instanceof ErroPermissaoGoogle || (erro instanceof Error && erro.name === "ErroToken")) {
+        avisos.push("devices do Google: escopos de devices não autorizados na delegação");
+      } else {
+        throw erro;
+      }
+    }
+  }
+
+  return {
+    contas,
+    grupos,
+    papeis,
+    licencas: [],
+    eventos,
+    dispositivos,
+    origensDispositivoLidas: dispositivos ? ["GOOGLE_MOVEL", "GOOGLE_CHROMEOS"] : undefined,
+    avisos,
+  };
 }

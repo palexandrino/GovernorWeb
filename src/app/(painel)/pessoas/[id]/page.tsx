@@ -13,6 +13,7 @@ import { registrarAuditoria } from "@/lib/auditoria";
 import { REGRAS } from "@/lib/postura/regras";
 import { Cartao, Selo, SeloMfa, SeloSeveridade, Vazio, data, dataHora, ROTULO_CONECTOR } from "@/components/ui";
 import DesvincularConta from "./DesvincularConta";
+import TabelaDispositivos from "@/components/TabelaDispositivos";
 import { cursorDe, lerFiltroTimeline, paramsDoFiltro, resumoFiltro, whereTimeline } from "@/lib/identidade/filtro-timeline";
 
 export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
@@ -40,6 +41,7 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
             papeis: { orderBy: [{ privilegiado: "desc" }, { papelNome: "asc" }] },
             licencas: true,
             grupos: { include: { grupo: { select: { nome: true, tipo: true } } } },
+            dispositivos: { include: { dispositivo: { include: { conector: { select: { nome: true } } } } } },
           },
         },
         constatacoes: { where: { resolvidaEm: null }, orderBy: { severidade: "asc" } },
@@ -73,6 +75,10 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
   const ativas = pessoa.contas.filter((c) => !c.removidaEm);
   const papeis = ativas.flatMap((c) => c.papeis.map((p) => ({ ...p, fonte: c.conector.nome })));
   const grupos = ativas.flatMap((c) => c.grupos.map((g) => ({ nome: g.grupo.nome, fonte: c.conector.nome })));
+  // Um device pode estar ligado a mais de uma conta da mesma pessoa (Entra e Intune, por exemplo).
+  const dispositivos = [
+    ...new Map(ativas.flatMap((c) => c.dispositivos.map((v) => [v.dispositivo.id, { ...v.dispositivo, conectorNome: v.dispositivo.conector.nome }] as const))).values(),
+  ];
   const licencas = ativas.flatMap((c) => c.licencas.map((l) => ({ nome: l.skuNome, habilitada: c.habilitada, fonte: c.conector.nome })));
   const filtroLink = (extra: Parameters<typeof paramsDoFiltro>[1]) => {
     const s = paramsDoFiltro(f, extra).toString();
@@ -186,6 +192,10 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
           )}
         </Cartao>
       </div>
+
+      <Cartao titulo={`Devices (${dispositivos.length})`} acao={<span className="text-[11px] text-slate-500">Inventário só leitura (Entra, Intune, Google)</span>}>
+        <TabelaDispositivos itens={dispositivos} />
+      </Cartao>
 
       <Cartao titulo={`Grupos (${grupos.length})`}>
         {grupos.length === 0 ? <Vazio>Nenhum grupo.</Vazio> : (

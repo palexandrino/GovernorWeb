@@ -23,7 +23,7 @@ Análise STRIDE das fronteiras de confiança do GovernorWeb. Este arquivo é atu
 
 O diagrama de onde fica cada segredo, em relação a essas fronteiras, está em [arquitetura.md](arquitetura.md#onde-fica-cada-segredo).
 
-## Análise STRIDE (Fases 0 e 1a, v0.1.1)
+## Análise STRIDE (Fases 0, 1a e início da 1b, v0.2.0-alpha.1)
 
 | # | Fronteira | Ameaça | Categoria | Mitigação | Estado |
 | --- | --- | --- | --- | --- | --- |
@@ -59,4 +59,7 @@ O diagrama de onde fica cada segredo, em relação a essas fronteiras, está em 
 | T31 | 3 | Tabela de heartbeat (global) expõe nomes de máquina do coletor a todas as organizações | Information disclosure | A aplicação só lê a tabela para mostrar "ativo" ou "sem sinal"; o nome da instância nunca vai para a tela; escrita só pela função `coletor_heartbeat` (no máximo 50 instâncias), sem INSERT/DELETE direto | v0.1.1 |
 | T32 | 2 | Parâmetros de filtro da timeline usados para injeção ou para burlar a RLS | Tampering / Information disclosure | Filtros validados com Zod (tamanho máximo, IP com `isIP`, datas, enums) e passados ao Prisma como parâmetros; consulta dentro de `comOrganizacao` com a política de timeline; filtros registrados na auditoria; "sobre a pessoa" só casa alvo do tipo usuário no mesmo conector da conta, para não atribuir a ela eventos de grupos, apps ou de outro tenant | v0.1.1 |
 | T33 | 3 | Teste de acesso usado para martelar o provedor ou mascarar falhas | Denial of service | Mesmo limite das coletas (10 por 10 minutos por operador) e uma coleta ativa por conector; teste faz uma leitura só e fica no histórico e na auditoria (`CONECTOR_TESTADO`) | v0.1.1 |
+| T34 | 2 | Inventário de aplicativos vira um cofre de segredos de clientes | Information disclosure | O Graph não devolve o valor de segredos e devolve `key` nulo em listagens; o mapeador copia só tipo, nome, início e fim (descarta `key` e `hint`); o modelo só tem colunas de metadados; teste de unidade garante que um `key` presente na resposta não chega ao snapshot. No Google, `fields=` limita a resposta aos campos usados (sem IMEI, serial, MAC ou apps) | v0.2.0-alpha.1 |
+| T35 | 2 | Permissão revogada ou licença vencida apaga o inventário e "resolve" constatações sem o problema ter sido corrigido | Tampering / Repudiation | Leitura negada (403) não vira lista vazia: a parte não lida fica fora do snapshot e a persistência só remove itens dos tipos e origens efetivamente lidos; campos que só o Intune informa (criptografia) ficam intocados quando ele não é lido, para a constatação não ser "resolvida" sem correção; tenant sem Intune (HTTP 400) é tratado como parte opcional; chaves de constatação usam o id da credencial na origem, estável entre coletas; testes de banco cobrem 403 em Intune, devices e aplicativos e duas coletas seguidas | v0.2.0-alpha.1 |
+| T36 | 3 | Escopos extras do Google (devices) aumentam o impacto de um vazamento do token | Elevation of privilege | Escopos `.readonly`; token de devices pedido à parte, com vida curta, sem cache em disco; falta de autorização na delegação só desliga o inventário | v0.2.0-alpha.1 |
 | T16 | 2 | Membro LEITOR se promove ou lê o segredo MFA de outro | Elevation / Information disclosure | Escrita em `membro` exige ADMIN pela própria RLS; MFA em tabela visível só ao dono | Fase 0 |

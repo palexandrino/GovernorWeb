@@ -51,7 +51,7 @@ async function snapshotMicrosoft(rotas = rotasMicrosoft) {
 async function snapshotGoogle() {
   const { fetchFalso } = criarFetchFalso(rotasGoogle);
   const cliente = criarClienteGoogle({ token: async () => "t", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
-  return coletarGoogle(cliente, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
+  return coletarGoogle(cliente, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000), clienteDispositivos: () => cliente });
 }
 
 beforeAll(async () => {
@@ -195,8 +195,12 @@ describe("isolamento entre organizações", () => {
       eventos: await tx.evento.count(),
       constatacoes: await tx.constatacao.count(),
       papeis: await tx.papelAtribuido.count(),
+      aplicativos: await tx.aplicativo.count(),
+      credenciais: await tx.credencialAplicativo.count(),
+      dispositivos: await tx.dispositivo.count(),
+      vinculos: await tx.dispositivoConta.count(),
     }));
-    expect(vistas).toEqual({ contas: 0, grupos: 0, eventos: 0, constatacoes: 0, papeis: 0 });
+    expect(vistas).toEqual({ contas: 0, grupos: 0, eventos: 0, constatacoes: 0, papeis: 0, aplicativos: 0, credenciais: 0, dispositivos: 0, vinculos: 0 });
   });
 
   it("não grava dado apontando para outra organização", async () => {
@@ -239,7 +243,8 @@ describe("fila de coleta e execução", () => {
     const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
     const resultado = await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
     expect(resultado).toBe("CONCLUIDA");
-    expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com"]);
+    // Dois tokens: identidade e devices (escopos separados, para a falta de um não derrubar o outro).
+    expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com", "oauth2.googleapis.com"]);
 
     const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
       coleta: await tx.coleta.findUnique({ where: { id: coletaId } }),
@@ -247,7 +252,7 @@ describe("fila de coleta e execução", () => {
       auditoria: await tx.registroAuditoria.findFirst({ where: { acao: "COLETA_CONCLUIDA", alvoId: conectorGoogle } }),
     }));
     expect(r.coleta?.estado).toBe("CONCLUIDA");
-    expect((r.coleta?.resumo as { contas?: number }).contas).toBe(3);
+    expect(r.coleta?.resumo).toMatchObject({ contas: 3, dispositivos: 2 });
     expect(r.conector?.estado).toBe("ATIVO");
     expect(r.auditoria).not.toBeNull();
   });
@@ -436,3 +441,74 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
     await expect(app.query("DELETE FROM coletor_instancia")).rejects.toThrow();
   });
 });
+
+describe("v0.2.0: aplicativos e devices", () => {
+  it("grava aplicativos com metadados das credenciais e devices ligados às pessoas", async () => {
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      apps: await tx.aplicativo.count({ where: { conectorId: conectorMs } }),
+      creds: await tx.credencialAplicativo.findMany({ select: { tipo: true, fim: true } }),
+      nbAna: await tx.dispositivo.findFirst({ where: { conectorId: conectorMs, idExterno: "d-ana" }, include: { contas: { include: { conta: { select: { login: true, pessoaId: true } } } } } }),
+      googleDevs: await tx.dispositivo.count({ where: { conectorId: conectorGoogle } }),
+    }));
+    expect(r.apps).toBe(4);
+    expect(r.creds.every((c) => c.fim instanceof Date)).toBe(true);
+    expect(r.nbAna?.criptografado).toBe(false);
+    expect(r.nbAna?.contas[0]?.conta.pessoaId).toBeTruthy();
+    expect(r.googleDevs).toBe(2);
+  });
+
+  it("gera as constatações de credencial e device, com a pessoa no device", async () => {
+    const k = await comOrganizacao(ctxAdmin(), (tx) =>
+      tx.constatacao.findMany({ where: { resolvidaEm: null, regra: { in: ["CREDENCIAL_VENCIDA", "CREDENCIAL_VENCENDO", "SEGREDO_VALIDADE_LONGA", "APLICATIVO_SEM_DONO", "DISPOSITIVO_SEM_CRIPTOGRAFIA", "DISPOSITIVO_NAO_CONFORME", "DISPOSITIVO_SEM_CONTATO"] } }, select: { regra: true, pessoaId: true, severidade: true } }),
+    );
+    const regras = new Set(k.map((x) => x.regra));
+    for (const r of ["CREDENCIAL_VENCIDA", "CREDENCIAL_VENCENDO", "SEGREDO_VALIDADE_LONGA", "APLICATIVO_SEM_DONO", "DISPOSITIVO_SEM_CRIPTOGRAFIA", "DISPOSITIVO_NAO_CONFORME", "DISPOSITIVO_SEM_CONTATO"]) expect(regras).toContain(r);
+    expect(k.find((x) => x.regra === "DISPOSITIVO_SEM_CRIPTOGRAFIA")?.pessoaId).toBeTruthy();
+    expect(k.find((x) => x.regra === "CREDENCIAL_VENCIDA")?.severidade).toBe("ALTA");
+  });
+
+  it("403 no Intune ou nos devices não apaga o inventário já salvo", async () => {
+    const negado = { status: 403, corpo: { error: { code: "Forbidden" } } };
+    const semIntune = await snapshotMicrosoft({ ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/deviceManagement/managedDevices": negado });
+    const semNada = await snapshotMicrosoft({ ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/devices": negado, "GET graph.microsoft.com/v1.0/applications": negado, "GET graph.microsoft.com/v1.0/servicePrincipals": negado });
+    expect(semNada.dispositivos).toBeUndefined();
+    expect(semNada.aplicativos).toBeUndefined();
+    const contar = () => comOrganizacao(ctxAdmin(), async (tx) => ({ devs: await tx.dispositivo.count({ where: { conectorId: conectorMs } }), apps: await tx.aplicativo.count({ where: { conectorId: conectorMs } }) }));
+    const antes = await contar();
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      await persistirSnapshot(tx, org, conectorMs, semIntune, AGORA);
+      await recalcularPostura(tx, org, AGORA);
+    }, { timeoutMs: 60_000 });
+    expect((await contar()).devs).toBe(antes.devs); // intune:m-antigo continua
+    // Sem o Intune lido, a criptografia salva é mantida e a constatação não é "resolvida" à toa.
+    const depois = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      nbAna: await tx.dispositivo.findFirst({ where: { conectorId: conectorMs, idExterno: "d-ana" }, select: { criptografado: true } }),
+      aberta: await tx.constatacao.count({ where: { regra: "DISPOSITIVO_SEM_CRIPTOGRAFIA", resolvidaEm: null } }),
+    }));
+    expect(depois.nbAna?.criptografado).toBe(false);
+    expect(depois.aberta).toBeGreaterThan(0);
+    await comOrganizacao(ctxAdmin(), (tx) => persistirSnapshot(tx, org, conectorMs, semNada, AGORA), { timeoutMs: 60_000 });
+    expect(await contar()).toEqual(antes);
+  });
+
+  it("constatações de credencial e device mantêm a mesma identidade entre coletas", async () => {
+    const ler = () => comOrganizacao(ctxAdmin(), (tx) =>
+      tx.constatacao.findMany({ where: { resolvidaEm: null, regra: { in: ["CREDENCIAL_VENCIDA", "CREDENCIAL_VENCENDO", "SEGREDO_VALIDADE_LONGA", "DISPOSITIVO_SEM_CRIPTOGRAFIA"] } }, select: { id: true, primeiraVezEm: true }, orderBy: { id: "asc" } }),
+    );
+    const antes = await ler();
+    const ms = await snapshotMicrosoft();
+    await comOrganizacao(ctxAdmin(), async (tx) => {
+      await persistirSnapshot(tx, org, conectorMs, ms, AGORA);
+      await recalcularPostura(tx, org, new Date(AGORA.getTime() + 60_000));
+    }, { timeoutMs: 60_000 });
+    expect(await ler()).toEqual(antes);
+  });
+
+  it("não grava device nem credencial apontando para outra organização", async () => {
+    await expect(
+      comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, (tx) => tx.dispositivo.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "invasor", origem: "ENTRA", conformidade: "DESCONHECIDA" } })),
+    ).rejects.toThrow();
+    await expect(app.query("INSERT INTO credencial_aplicativo (organizacao_id, aplicativo_id, id_externo, tipo) VALUES ($1, gen_random_uuid(), 'x', 'SEGREDO')", [org])).rejects.toThrow();
+  });
+});
+

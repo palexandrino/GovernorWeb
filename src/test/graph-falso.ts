@@ -27,7 +27,74 @@ export const TENANT = "11111111-2222-3333-4444-555555555555";
 export const GA = "62e90394-69f5-4237-9190-012177145e10";
 
 /** Tenant Microsoft fictício: Ana (admin com FIDO2), Bruno (admin sem MFA), Carla (inativa), convidado antigo. */
+/** Data relativa ao AGORA fixo dos testes (as regras de vencimento recebem o mesmo AGORA). */
+export const emDias = (d: number) => new Date(AGORA.getTime() + d * 86_400_000).toISOString();
+
 export const rotasMicrosoft: Rotas = {
+  // Fase 1b: aplicativos (só metadados das credenciais) e devices — tudo fictício
+  "GET graph.microsoft.com/v1.0/applications": {
+    corpo: {
+      value: [
+        {
+          id: "app-erp",
+          appId: "11111111-0000-0000-0000-000000000001",
+          displayName: "Integração ERP",
+          passwordCredentials: [{ keyId: "s-erp", displayName: "produção", startDateTime: emDias(-170), endDateTime: emDias(10) }],
+          keyCredentials: [],
+          owners: [{ id: "u-ana", userPrincipalName: "Ana.Souza@empresa-demo.com.br" }],
+        },
+        {
+          id: "app-legado",
+          appId: "11111111-0000-0000-0000-000000000002",
+          displayName: "Portal legado",
+          passwordCredentials: [{ keyId: "s-legado", startDateTime: emDias(-400), endDateTime: emDias(-5) }],
+          keyCredentials: [],
+          owners: [],
+        },
+        {
+          id: "app-rh",
+          appId: "11111111-0000-0000-0000-000000000003",
+          displayName: "Sync RH",
+          passwordCredentials: [{ keyId: "s-rh", startDateTime: emDias(-30), endDateTime: emDias(700) }],
+          keyCredentials: [{ keyId: "c-rh", displayName: "CN=sync-rh", startDateTime: emDias(-30), endDateTime: emDias(335), key: "NAO-DEVE-SER-LIDO" }],
+          owners: [],
+        },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/servicePrincipals": {
+    corpo: {
+      value: [
+        { id: "sp-graph", appId: "00000003-0000-0000-c000-000000000000", displayName: "Microsoft Graph", servicePrincipalType: "Application", passwordCredentials: [], keyCredentials: [] },
+        { id: "sp-mi", displayName: "func-coletor", servicePrincipalType: "ManagedIdentity", keyCredentials: [{ keyId: "mi-1", endDateTime: emDias(90) }] },
+        {
+          id: "sp-saml",
+          appId: "11111111-0000-0000-0000-000000000009",
+          displayName: "SSO do fornecedor",
+          servicePrincipalType: "Application",
+          accountEnabled: true,
+          appOwnerOrganizationId: "99999999-9999-9999-9999-999999999999",
+          keyCredentials: [{ keyId: "c-saml", displayName: "SAML", startDateTime: emDias(-300), endDateTime: emDias(65) }],
+        },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/devices": {
+    corpo: {
+      value: [
+        { id: "d-ana", deviceId: "dev-ana", displayName: "NB-ANA", operatingSystem: "Windows", operatingSystemVersion: "10.0.26100", trustType: "AzureAd", isCompliant: true, isManaged: true, accountEnabled: true, approximateLastSignInDateTime: emDias(-1), registeredOwners: [{ id: "u-ana" }] },
+        { id: "d-bruno", deviceId: "dev-bruno", displayName: "iPhone do Bruno", operatingSystem: "iOS", trustType: "Workplace", isCompliant: false, isManaged: false, accountEnabled: true, approximateLastSignInDateTime: emDias(-3), registeredOwners: [{ id: "u-bruno" }] },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/deviceManagement/managedDevices": {
+    corpo: {
+      value: [
+        { id: "m-ana", deviceName: "NB-ANA", operatingSystem: "Windows", complianceState: "compliant", isEncrypted: false, lastSyncDateTime: emDias(0), userId: "u-ana", azureADDeviceId: "DEV-ANA" },
+        { id: "m-antigo", deviceName: "NB-ANTIGO", operatingSystem: "Windows", complianceState: "compliant", isEncrypted: true, lastSyncDateTime: emDias(-60), userId: "u-bruno" },
+      ],
+    },
+  },
   [`POST login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`]: { corpo: { access_token: "token-ficticio", expires_in: 3600 } },
   "GET graph.microsoft.com/v1.0/users": {
     corpo: {
@@ -75,6 +142,12 @@ export const rotasMicrosoft: Rotas = {
 
 /** Domínio Google fictício: Ana (ativa), Diego (ativo aqui, desabilitado no Entra = órfã), Elisa (super admin sem 2SV). */
 export const rotasGoogle: Rotas = {
+  "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/mobile": {
+    corpo: { mobiledevices: [{ resourceId: "mob-1", model: "Pixel 8", os: "Android 15", type: "ANDROID", status: "APPROVED", lastSync: emDias(-2), email: ["Ana.Souza@empresa-demo.com.br"], encryptionStatus: "Encrypted" }] },
+  },
+  "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromeos": {
+    corpo: { chromeosdevices: [{ deviceId: "cros-1", model: "Chromebook", osVersion: "131", status: "ACTIVE", lastSync: emDias(-1), annotatedUser: "diego.rocha@empresa-demo.com.br" }] },
+  },
   "POST oauth2.googleapis.com/token": { corpo: { access_token: "token-ficticio-google", expires_in: 3600 } },
   "GET admin.googleapis.com/admin/directory/v1/users": {
     corpo: {

@@ -6,6 +6,22 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.1] - 2026-12-31 — início da Fase 1b
+
+### Adicionado
+- **Credenciais de aplicativos** (#18): registros de aplicativo (com donos) e service principals com segredo ou certificado, coletados pelo Graph com `Application.Read.All`. Só metadados: tipo, nome, início e fim. Identidades gerenciadas ficam de fora (a chave é girada pelo Azure). Nova tela **Aplicativos**, com filtros de vencidas e de vencimento em 30 dias.
+- **Devices da pessoa** (#19): devices do Entra ID (`Device.Read.All`) com donos registrados; Intune opcional (`DeviceManagementManagedDevices.Read.All`) completando criptografia, conformidade e último sync do mesmo aparelho; devices móveis e Chromebooks do Google com escopos `.readonly` próprios. Nova tela **Devices** (filtros por risco e por device sem pessoa) e seção de devices na Pessoa 360. Não é MDM: nada é enviado aos aparelhos.
+- **Sete regras de postura**: credencial vencida (alta quando não há outra válida), credencial vencendo em 30 dias, segredo com validade acima de 12 meses, aplicativo com credencial e sem dono, device sem criptografia, device fora de conformidade e device gerenciado sem contato há mais de 30 dias. Cada uma com referência (Microsoft, CISA SCuBA, CIS, PCI DSS, ISO 27001).
+- Visão geral com os cartões **Aplicativos com credencial** e **Devices**.
+- **Guia de onboarding** (`docs/onboarding.md`, parte de #33): passo a passo para conectar um tenant Microsoft e um Workspace de laboratório, validar com o teste de acesso e conferir o resultado.
+
+### Segurança
+- Leitura negada (403) numa fonte não apaga mais o que veio dela antes: a parte não lida fica fora do snapshot e a persistência só remove itens dos tipos de aplicativo e das origens de device efetivamente lidos (ameaça T35). O defeito foi pego pelos próprios testes antes de ir para a `main`.
+- **Revisão de segurança independente antes da publicação**, com tudo corrigido: chave das constatações de credencial passou a usar o id da credencial na origem (com o id interno, toda coleta resolvia e reabria a constatação, gerando falsa evidência de correção); sem o Intune lido, a criptografia salva é preservada; tenant sem Intune (HTTP 400) não derruba a coleta; leitura de devices do Google limitada aos campos usados (minimização LGPD); credenciais e vínculos de devices gravados em lote; constatação de device aponta a pessoa de forma determinística e só por conta ativa.
+- Os escopos de devices do Google usam token separado: sem autorização na delegação, a coleta de identidade segue e o inventário fica de fora, com aviso (T36).
+- Teste garante que o campo `key` de um certificado nunca chega ao snapshot (T34).
+- Novas tabelas `aplicativo`, `credencial_aplicativo`, `dispositivo` e `dispositivo_conta` com RLS FORCE, chaves estrangeiras compostas com a organização e cobertura nos testes de isolamento.
+
 ## [0.1.1] - 2026-12-31
 
 ### Adicionado

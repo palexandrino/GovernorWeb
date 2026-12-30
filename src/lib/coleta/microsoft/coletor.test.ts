@@ -4,11 +4,11 @@ import { coletarMicrosoft } from "./coletor";
 import { criarFetchSomenteLeitura } from "../http-somente-leitura";
 import { AGORA, criarFetchFalso, GA, rotasMicrosoft } from "@/test/graph-falso";
 
-async function coletar() {
+async function coletar(tenantId?: string) {
   const { fetchFalso, chamadas } = criarFetchFalso(rotasMicrosoft);
   // Passa pela política somente leitura de verdade: toda chamada do conector precisa ser permitida.
   const graph = criarClienteGraph({ token: async () => "token-ficticio", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
-  const snapshot = await coletarMicrosoft(graph, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
+  const snapshot = await coletarMicrosoft(graph, { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000), tenantId });
   return { snapshot, chamadas };
 }
 
@@ -58,4 +58,38 @@ describe("conector Microsoft", () => {
     expect(tentativas).toBe(2);
     expect(lista).toEqual([{ id: "x" }]);
   });
+
+  it("coleta aplicativos só com metadados das credenciais, sem identidades gerenciadas", async () => {
+    const { snapshot } = await coletar("11111111-2222-3333-4444-555555555555");
+    const apps = snapshot.aplicativos ?? [];
+    expect(apps.map((a) => a.idExterno).sort()).toEqual(["app-erp", "app-legado", "app-rh", "sp-saml"]);
+    // Valor da chave pública nunca entra no snapshot (só metadados)
+    expect(JSON.stringify(snapshot)).not.toContain("NAO-DEVE-SER-LIDO");
+    const rh = apps.find((a) => a.idExterno === "app-rh");
+    expect(rh?.credenciais.map((c) => c.tipo).sort()).toEqual(["CERTIFICADO", "SEGREDO"]);
+    expect(apps.find((a) => a.idExterno === "app-erp")?.donos).toEqual(["ana.souza@empresa-demo.com.br"]);
+    expect(apps.find((a) => a.idExterno === "sp-saml")).toMatchObject({ tipo: "SERVICE_PRINCIPAL", doProprioTenant: false });
+  });
+
+  it("junta device do Entra com o do Intune e mantém o Intune sem par como registro próprio", async () => {
+    const { snapshot } = await coletar();
+    const devs = snapshot.dispositivos ?? [];
+    const ana = devs.find((d) => d.idExterno === "d-ana");
+    expect(ana).toMatchObject({ criptografado: false, conformidade: "CONFORME", contas: ["u-ana"] });
+    expect(devs.find((d) => d.idExterno === "d-bruno")).toMatchObject({ conformidade: "NAO_CONFORME" });
+    expect(devs.find((d) => d.idExterno === "intune:m-antigo")).toMatchObject({ origem: "INTUNE", gerenciado: true });
+    expect(devs).toHaveLength(3);
+  });
+
+  it("tenant sem Intune (HTTP 400) não derruba a coleta e não informa criptografia", async () => {
+    const rotas = { ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/deviceManagement/managedDevices": { status: 400, corpo: { error: { code: "BadRequest" } } } };
+    const { fetchFalso } = criarFetchFalso(rotas);
+    const graph = criarClienteGraph({ token: async () => "t", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
+    const s = await coletarMicrosoft(graph, { eventosDesde: new Date(AGORA.getTime() - 86_400_000) });
+    expect(s.contas.length).toBeGreaterThan(0);
+    expect(s.origensDispositivoLidas).toEqual(["ENTRA"]);
+    expect(s.dispositivos?.find((d) => d.idExterno === "d-ana")?.criptografado).toBeUndefined();
+    expect(s.avisos.join(" ")).toContain("Intune");
+  });
 });
+

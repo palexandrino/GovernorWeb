@@ -10,7 +10,7 @@ import { comOrganizacao } from "@/lib/db/prisma";
 import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
 import { recalcularPostura } from "@/lib/postura/avaliar";
-import type { ContaColetada, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
+import type { AplicativoColetado, ContaColetada, DispositivoColetado, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
 
 const agora = new Date();
 const dias = (n: number) => new Date(agora.getTime() - n * 86_400_000);
@@ -85,6 +85,36 @@ function eventosLogin(): EventoColetado[] {
   return e;
 }
 
+// Aplicativos e devices fictícios (v0.2.0-alpha.1). dias(n) = n dias atrás; negativo = no futuro.
+const cred = (id: string, tipo: "SEGREDO" | "CERTIFICADO", nome: string | null, inicio: number, fim: number) => ({ idExterno: id, tipo, nome, inicio: dias(inicio), fim: dias(fim) });
+const app = (id: string, nome: string, extra: Partial<AplicativoColetado>): AplicativoColetado => ({
+  idExterno: id, appId: `0000aaaa-0000-0000-0000-${id.padStart(12, "0").slice(-12)}`, nome, tipo: "REGISTRO", doProprioTenant: true, habilitado: null, donos: [], criadoNaOrigemEm: dias(500), credenciais: [], ...extra,
+});
+const aplicativosMs: AplicativoColetado[] = [
+  app("000000000001", "Integração ERP", { donos: [`gustavo.pires@${dom}`, `bruno.lima@${dom}`], credenciais: [cred("s-erp", "SEGREDO", "produção", 170, -12)] }),
+  app("000000000002", "Portal de clientes (legado)", { credenciais: [cred("s-portal", "SEGREDO", null, 400, 6)] }),
+  app("000000000003", "Sincronização RH", { donos: [`helena.castro@${dom}`], credenciais: [cred("s-rh", "SEGREDO", "sync", 30, -700), cred("c-rh", "CERTIFICADO", "CN=sync-rh", 30, -335)] }),
+  app("000000000004", "Pipeline de deploy", { donos: [`eduardo.nunes@${dom}`], credenciais: [cred("c-deploy", "CERTIFICADO", "CN=deploy", 60, -305)] }),
+  app("000000000005", "Relatórios BI", { donos: [`carla.mendes@${dom}`], credenciais: [cred("s-bi-old", "SEGREDO", "antigo", 380, 15), cred("s-bi", "SEGREDO", "atual", 15, -165)] }),
+  app("000000000009", "SSO do fornecedor de ponto", { tipo: "SERVICE_PRINCIPAL", doProprioTenant: false, habilitado: true, criadoNaOrigemEm: null, credenciais: [cred("c-saml", "CERTIFICADO", "Certificado SAML", 340, -25)] }),
+];
+const disp = (id: string, extra: Partial<DispositivoColetado>): DispositivoColetado => ({
+  idExterno: id, nome: null, sistema: "Windows", versaoSistema: "11 24H2", origem: "ENTRA", vinculo: "Ingressado no Entra", conformidade: "CONFORME", gerenciado: true, criptografado: true, habilitado: true, ultimoContatoEm: horas(3), contas: [], ...extra,
+});
+const dispositivosMs: DispositivoColetado[] = [
+  disp("d-ana", { nome: "NB-SI-001", contas: ["ms-ana"] }),
+  disp("d-bruno", { nome: "NB-INFRA-014", criptografado: false, conformidade: "NAO_CONFORME", contas: ["ms-bruno"] }),
+  disp("d-bruno-cel", { nome: "iPhone de Bruno", sistema: "iOS", versaoSistema: "18.2", vinculo: "Registrado (pessoal)", gerenciado: false, criptografado: null, conformidade: "DESCONHECIDA", contas: ["ms-bruno"] }),
+  disp("d-carla", { nome: "NB-FIN-007", contas: ["ms-carla"], ultimoContatoEm: horas(24 * 45) }),
+  disp("d-eduardo", { nome: "MBP-DEV-003", sistema: "macOS", versaoSistema: "15.2", contas: ["ms-eduardo"] }),
+  disp("d-gustavo", { nome: "NB-INFRA-001", contas: ["ms-gustavo"] }),
+  disp("intune:m-sala", { nome: "SALA-REUNIAO-02", origem: "INTUNE", vinculo: "Gerenciado pelo Intune", contas: [] }),
+];
+const dispositivosGoogle: DispositivoColetado[] = [
+  disp("mob-joana", { nome: "Pixel 8", sistema: "Android", versaoSistema: "15", origem: "GOOGLE_MOVEL", vinculo: "ANDROID", gerenciado: true, contas: [`joana.ribeiro@${dom}`] }),
+  disp("cros-diego", { nome: "Chromebook", sistema: "ChromeOS", versaoSistema: "131", origem: "GOOGLE_CHROMEOS", vinculo: "Gerenciado pelo Google", criptografado: null, conformidade: "DESCONHECIDA", contas: [`diego.rocha@${dom}`] }),
+];
+
 async function main() {
   const dona = new Client({ connectionString: process.env.DATABASE_URL_MIGRATE });
   await dona.connect();
@@ -115,6 +145,8 @@ async function main() {
       ],
       licencas: pessoasMs.filter((p) => !p.tipo).map((p) => ({ contaIdExterno: p.id, skuId: "sku-e3", skuNome: "Microsoft 365 E3" })),
       eventos: eventosLogin(),
+      aplicativos: aplicativosMs,
+      dispositivos: dispositivosMs,
       avisos: [],
     };
     const snapGg: Snapshot = {
@@ -126,6 +158,7 @@ async function main() {
         { idExterno: "gl-1", ocorridoEm: horas(5), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-diego", atorLogin: `diego.rocha@${dom}`, alvo: null, ip: "203.0.113.90", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
         { idExterno: "gl-2", ocorridoEm: horas(8), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-ana", atorLogin: `ana.souza@${dom}`, alvo: null, ip: "203.0.113.10", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
       ],
+      dispositivos: dispositivosGoogle,
       avisos: [],
     };
 

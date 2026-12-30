@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { avaliarPostura, type ContaPostura } from "./regras";
+import { avaliarPostura, avaliarRecursos, type AplicativoPostura, type ContaPostura, type DispositivoPostura } from "./regras";
 
 const GA = "62e90394-69f5-4237-9190-012177145e10";
 const AGORA = new Date("2026-12-30T12:00:00Z");
@@ -72,5 +72,40 @@ describe("postura de identidade", () => {
     const r = regras([conta("imap", { loginsLegados: 3 }), conta("adm", { loginsLegados: 1, papeis: [admin] }), conta("adm2", { papeis: [admin] })]);
     expect(r).toContain("AUTENTICACAO_LEGADA:imap:MEDIA");
     expect(r).toContain("AUTENTICACAO_LEGADA:adm:ALTA");
+  });
+});
+
+describe("regras de aplicativos e devices", () => {
+  const emDias = (n: number) => new Date(AGORA.getTime() + n * 86_400_000);
+  const cred = (id: string, tipo: string, inicio: number, fim: number) => ({ idExterno: id, tipo, nome: null, inicio: emDias(inicio), fim: emDias(fim) });
+  const app = (extra: Partial<AplicativoPostura>): AplicativoPostura => ({ id: "a1", conectorId: "ms", nome: "App", tipo: "REGISTRO", donos: ["dono@empresa-demo.com.br"], credenciais: [], ...extra });
+  const disp = (extra: Partial<DispositivoPostura>): DispositivoPostura => ({
+    id: "d1", conectorId: "ms", nome: "NB", gerenciado: true, habilitado: true, criptografado: true, conformidade: "CONFORME", ultimoContatoEm: emDias(-1), contaId: "c1", pessoaId: "p1", ...extra,
+  });
+  const regras = (k: { regra: string }[]) => k.map((x) => x.regra).sort();
+
+  it("vencida sem outra válida é ALTA; com outra válida é BAIXA", () => {
+    const sozinha = avaliarRecursos([app({ credenciais: [cred("s1", "SEGREDO", -100, -1)] })], [], AGORA);
+    expect(sozinha).toEqual([expect.objectContaining({ regra: "CREDENCIAL_VENCIDA", severidade: "ALTA", chave: "a1:s1" })]);
+    const comOutra = avaliarRecursos([app({ credenciais: [cred("s1", "SEGREDO", -100, -1), cred("c1", "CERTIFICADO", -1, 300)] })], [], AGORA);
+    expect(comOutra.find((k) => k.regra === "CREDENCIAL_VENCIDA")?.severidade).toBe("BAIXA");
+  });
+
+  it("aponta vencimento em 30 dias, segredo longo e app sem dono", () => {
+    const k = avaliarRecursos([app({ donos: [], credenciais: [cred("s1", "SEGREDO", -10, 20), cred("s2", "SEGREDO", -10, 700), cred("c1", "CERTIFICADO", -10, 700)] })], [], AGORA);
+    expect(regras(k)).toEqual(["APLICATIVO_SEM_DONO", "CREDENCIAL_VENCENDO", "SEGREDO_VALIDADE_LONGA"]);
+  });
+
+  it("service principal sem dono não gera constatação de dono (o dono fica no registro)", () => {
+    expect(avaliarRecursos([app({ tipo: "SERVICE_PRINCIPAL", donos: [], credenciais: [cred("c1", "CERTIFICADO", -1, 200)] })], [], AGORA)).toEqual([]);
+  });
+
+  it("devices: sem criptografia, fora de conformidade e sem contato apontam a pessoa; desabilitado é ignorado", () => {
+    const k = avaliarRecursos([], [disp({ criptografado: false, conformidade: "NAO_CONFORME", ultimoContatoEm: emDias(-45) })], AGORA);
+    expect(regras(k)).toEqual(["DISPOSITIVO_NAO_CONFORME", "DISPOSITIVO_SEM_CONTATO", "DISPOSITIVO_SEM_CRIPTOGRAFIA"]);
+    expect(k.every((x) => x.pessoaId === "p1" && x.contaId === "c1")).toBe(true);
+    expect(avaliarRecursos([], [disp({ habilitado: false, criptografado: false })], AGORA)).toEqual([]);
+    // Valor desconhecido (null) não vira constatação
+    expect(avaliarRecursos([], [disp({ criptografado: null, gerenciado: null, ultimoContatoEm: emDias(-90) })], AGORA)).toEqual([]);
   });
 });
