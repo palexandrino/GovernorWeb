@@ -61,16 +61,18 @@ export const esquemaFiltroTimeline = z.object({
 
 export type FiltroTimeline = z.infer<typeof esquemaFiltroTimeline>;
 
+/** Chaves aceitas na URL; nenhuma outra é lida (sem montar objeto com chaves arbitrárias). */
+const CHAVES = ["fonte", "resultado", "papel", "ip", "pais", "aplicativo", "de", "ate", "antes"] as const;
+
 /** Lê os filtros de `searchParams` (objeto da página ou URLSearchParams da rota). */
 export function lerFiltroTimeline(origem: URLSearchParams | Record<string, string | string[] | undefined>): FiltroTimeline {
-  // Objeto sem protótipo: chaves como "__proto__" na URL não têm efeito.
-  const obj: Record<string, string> = Object.create(null) as Record<string, string>;
-  const entradas = origem instanceof URLSearchParams ? [...origem.entries()] : Object.entries(origem);
-  for (const [k, v] of entradas) {
-    const valor = Array.isArray(v) ? v[0] : v;
-    if (typeof valor === "string") obj[k] = valor; // eslint-disable-line security/detect-object-injection -- chaves vão direto para o Zod, que descarta o resto
-  }
-  return esquemaFiltroTimeline.parse(obj);
+  const ler = (chave: (typeof CHAVES)[number]): string | undefined => {
+    if (origem instanceof URLSearchParams) return origem.get(chave) ?? undefined;
+    const v = Object.prototype.hasOwnProperty.call(origem, chave) ? Object.getOwnPropertyDescriptor(origem, chave)?.value : undefined;
+    const valor: unknown = Array.isArray(v) ? v[0] : v;
+    return typeof valor === "string" ? valor : undefined;
+  };
+  return esquemaFiltroTimeline.parse(Object.fromEntries(CHAVES.map((c) => [c, ler(c)] as const)));
 }
 
 /**
