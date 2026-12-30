@@ -127,6 +127,60 @@ São dois processos com responsabilidades separadas:
 - **Coletores:** os únicos com credencial para os tenants. Rodam como processo separado, pegam coletas de uma fila em tabela própria (`FOR UPDATE SKIP LOCKED`, com RLS) e gravam no banco.
 - **Painel web:** só lê o banco. Nunca fala com os tenants.
 
+### Fluxo de uma coleta (v0.1)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin
+    participant Web as Painel web
+    participant DB as PostgreSQL (RLS)
+    participant Col as Coletor
+    participant IdP as Token (Entra ou Google)
+    participant API as Graph ou Admin SDK
+
+    Admin->>Web: Coletar agora (ou Testar acesso)
+    Web->>DB: INSERT coleta (PENDENTE, modo) + auditoria
+    loop a cada 15 s
+        Col->>DB: coleta_reivindicar() — SKIP LOCKED, 1 por conector
+    end
+    Col->>IdP: client assertion assinada (certificado) ou JWT da service account
+    IdP-->>Col: token de acesso só leitura
+    Col->>API: GET pela allowlist (paginado; no teste, uma leitura só)
+    API-->>Col: usuários, grupos, roles, MFA, licenças, logins, auditoria
+    Note over Col: leitura da fonte FORA da transação
+    Col->>DB: uma transação: lock do conector, snapshot, unificação,<br/>postura, retenção, CONCLUIDA, auditoria
+    Col->>DB: coletor_heartbeat() a cada 30 s (independente da coleta)
+    Web->>DB: telas leem com o contexto da organização (RLS)
+```
+
+### Onde fica cada segredo
+
+```mermaid
+flowchart TB
+    subgraph Navegador["Fronteira 1 — navegador do operador"]
+        OPN["Sessão JWT cifrada<br/>(cookie httpOnly)"]
+    end
+    subgraph Web["Processo web"]
+        W["NEXTAUTH_SECRET · chave do TOTP<br/>client ID público (link de consentimento)"]
+    end
+    subgraph Coletor["Processo coletor"]
+        C["Certificado do app multi-tenant<br/>chave da service account do Google (até a federação)"]
+    end
+    subgraph Banco["Fronteira 2 — PostgreSQL"]
+        B["Sem segredo de cliente<br/>RLS FORCE · role da aplicação sem BYPASSRLS<br/>auditoria com hash encadeado"]
+    end
+    subgraph Fontes["Fronteira 3 — tenants monitorados"]
+        F["Permissões só de leitura<br/>consentidas pelo admin de cada tenant"]
+    end
+    OPN --> W
+    W --> B
+    C --> B
+    C -->|"GET pela allowlist"| F
+```
+
+As chaves dos tenants ficam só no `.env.coletor` (ou no segredo do container do coletor no Azure) e nunca chegam ao processo web (ameaça T30 no [modelo de ameaças](threat-model.md)).
+
 | Camada | Escolha | Por quê |
 | --- | --- | --- |
 | Web | Next.js (App Router), TypeScript estrito, Tailwind, NextAuth, Zod | Mesmo padrão do GRCWeb |

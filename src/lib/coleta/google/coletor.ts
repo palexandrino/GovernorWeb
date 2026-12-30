@@ -72,7 +72,9 @@ export function criarClienteGoogle(opcoes: OpcoesClienteGoogle) {
     }
   }
 
-  return { listar };
+  /** Uma leitura só (sem paginar): usada no teste de acesso do conector. */
+  const obterUm = (caminho: string, recurso: string) => obter(`${BASE}${caminho}`, recurso);
+  return { listar, obterUm };
 }
 
 export type ClienteGoogle = ReturnType<typeof criarClienteGoogle>;

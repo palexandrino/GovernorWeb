@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)** traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure).
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure).
 
 ## ✨ Destaques
 
@@ -41,8 +41,9 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 | --- | --- |
 | 👁️ **Somente leitura por desenho** | Permissões só de leitura em cada tenant e um cliente HTTP único com allowlist fechada de host, método, caminho e cabeçalhos. Um teste tenta escrever por cada conector e exige que falhe. |
 | 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID e Google Workspace (por matrícula ou e-mail, com vínculo manual), com contas, grupos, roles ativas e elegíveis no PIM, MFA e licenças. AD, Azure DevOps e devices na Fase 1b. |
-| 🕓 **Timeline de atividade** | Logins e auditoria do Entra e atividade de login e do console do Google numa linha do tempo por pessoa, normalizada em OCSF, com filtros, exportação CSV/JSON e retenção própria. |
+| 🕓 **Timeline de atividade** | Logins e auditoria do Entra e atividade de login e do console do Google numa linha do tempo por pessoa, normalizada em OCSF. Busca por IP, país, aplicativo, período e por eventos feitos pela pessoa ou sobre ela, exportação CSV/JSON com os mesmos filtros e retenção própria. |
 | 🛡️ **Postura de identidade** | 12 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conflito de unificação, licença em conta desabilitada. |
+| 📡 **Operação visível** | Heartbeat do coletor, alerta de lacuna quando uma fonte fica sem coleta perto da retenção da origem, histórico completo por conector e teste de acesso que valida o consentimento sem coletar. |
 | 🧹 **Contas órfãs** | Pessoa desabilitada (ou removida) numa fonte e ainda ativa em outra. Crítica quando a conta que sobrou é privilegiada. |
 | 🏢 **Multi-tenant de verdade** | Organização → tenants e domínios → subscriptions, numa visão só, com isolamento por Row-Level Security no banco. |
 | 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
@@ -60,7 +61,7 @@ Pessoas, contas, contas privilegiadas e constatações abertas, o que pede aten�
 <img src="docs/screenshots/07-visao-geral.png" alt="Visão geral com indicadores, constatações críticas e situação das fontes" width="100%">
 
 ### Pessoa 360
-Todas as contas da pessoa em cada fonte, com situação e MFA, roles ativas e elegíveis, licenças, grupos e a timeline de atividade com filtros e exportação. A consulta à timeline fica registrada na auditoria.
+Todas as contas da pessoa em cada fonte, com situação e MFA, roles ativas e elegíveis, licenças, grupos e a timeline de atividade com busca avançada (IP, país, aplicativo, período, feito por ela ou sobre ela) e exportação. Cada consulta fica registrada na auditoria, com os filtros usados.
 
 <img src="docs/screenshots/09-pessoa-360.png" alt="Pessoa 360 com contas no Entra e no Google, roles, licenças, grupos e timeline" width="100%">
 
@@ -76,9 +77,13 @@ Constatações agrupadas por regra, com a referência de mercado e a recomendaç
 
 <img src="docs/screenshots/08-pessoas.png" alt="Lista de pessoas com fontes, MFA, último login e constatações" width="100%">
 
-**Conectores**, com consentimento do administrador, coleta sob demanda e histórico com avisos (ex.: PIM sem licença):
+**Conectores**, com estado do coletor, alerta de lacuna por fonte, consentimento do administrador, coleta sob demanda, teste de acesso e histórico com avisos (ex.: PIM sem licença):
 
 <img src="docs/screenshots/11-conectores.png" alt="Conectores Microsoft e Google com coletas recentes" width="100%">
+
+**Histórico completo do conector**, com contagens por estado, testes de acesso e paginação:
+
+<img src="docs/screenshots/13-historico-conector.png" alt="Histórico de coletas e testes de acesso de um conector" width="100%">
 
 **Configurações de privacidade** (retenção e quem pode ver a timeline):
 
@@ -342,10 +347,11 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [x] **Postura de identidade:** admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM, autenticação legada, contas e convidados inativos, licença em conta desabilitada.
 - [x] **Contas órfãs** entre sistemas.
 - [x] Coletor em processo separado, com fila no próprio PostgreSQL.
+- [x] **v0.1.1:** busca avançada na timeline, heartbeat do coletor e alerta de lacuna, histórico completo e teste de acesso do conector, testes de rota e diagramas de arquitetura.
 
 ### 🖥 Fase 1b — Mais fontes (v0.2)
 - [ ] **Coletor no Azure** (Container Apps Job) com controle de saída de rede e workload identity federation para o Google.
-- [ ] **Teste de permissões** antes da primeira coleta e coleta agendada.
+- [ ] **Coleta agendada** por conector (o teste de acesso já existe desde a v0.1.1).
 - [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
 - [ ] **Certificados e segredos:** só metadados, com alerta de vencimento.

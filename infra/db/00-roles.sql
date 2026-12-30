@@ -43,6 +43,11 @@ ALTER SCHEMA public OWNER TO governorweb_owner;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO governorweb_app;
 
+-- Sessões da aplicação e das migrações em UTC (a aplicação também pede TimeZone=UTC na
+-- conexão; o padrão na role cobre conexões por PgBouncer, que recusa o parâmetro "options").
+ALTER ROLE governorweb_app SET TimeZone = 'UTC';
+ALTER ROLE governorweb_owner SET TimeZone = 'UTC';
+
 -- O app nunca cria objetos, nem tabelas temporárias (que poderiam mascarar
 -- tabelas reais dentro de funções que não fixam search_path).
 REVOKE CREATE ON SCHEMA public FROM governorweb_app;

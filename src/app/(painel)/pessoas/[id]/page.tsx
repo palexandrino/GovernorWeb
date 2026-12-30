@@ -13,13 +13,11 @@ import { registrarAuditoria } from "@/lib/auditoria";
 import { REGRAS } from "@/lib/postura/regras";
 import { Cartao, Selo, SeloMfa, SeloSeveridade, Vazio, data, dataHora, ROTULO_CONECTOR } from "@/components/ui";
 import DesvincularConta from "./DesvincularConta";
+import { cursorDe, lerFiltroTimeline, paramsDoFiltro, resumoFiltro, whereTimeline } from "@/lib/identidade/filtro-timeline";
 
 export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
 
-const filtros = z.object({
-  fonte: z.enum(["ENTRA_LOGIN", "ENTRA_AUDITORIA", "GOOGLE_LOGIN", "GOOGLE_ADMIN"]).optional().catch(undefined),
-  resultado: z.enum(["SUCESSO", "FALHA"]).optional().catch(undefined),
-});
+const POR_PAGINA = 100;
 const ROTULO_FONTE: Record<string, string> = { ENTRA_LOGIN: "Login Entra", ENTRA_AUDITORIA: "Auditoria Entra", GOOGLE_LOGIN: "Login Google", GOOGLE_ADMIN: "Console Google" };
 const MAPA_FONTE = new Map(Object.entries(ROTULO_FONTE));
 const MAPA_REGRAS = new Map(Object.entries(REGRAS));
@@ -28,7 +26,7 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
   const sessao = await exigirSessao();
   const id = z.uuid().safeParse((await props.params).id);
   if (!id.success) notFound();
-  const f = filtros.parse(await props.searchParams);
+  const f = lerFiltroTimeline(await props.searchParams);
   const admin = sessao.papel === "ADMIN";
 
   const dados = await comOrganizacao(sessao, async (tx) => {
@@ -54,9 +52,9 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
     let eventos: Awaited<ReturnType<typeof tx.evento.findMany>> = [];
     if (podeTimeline && pessoa.contas.length) {
       eventos = await tx.evento.findMany({
-        where: { contaId: { in: pessoa.contas.map((c) => c.id) }, ...(f.fonte ? { fonte: f.fonte } : {}), ...(f.resultado ? { resultado: f.resultado } : {}) },
-        orderBy: { ocorridoEm: "desc" },
-        take: 200,
+        where: whereTimeline(f, pessoa.contas),
+        orderBy: [{ ocorridoEm: "desc" }, { id: "desc" }],
+        take: POR_PAGINA,
       });
       await registrarAuditoria(tx, {
         organizacaoId: sessao.organizacaoId,
@@ -64,7 +62,7 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
         acao: "TIMELINE_CONSULTADA",
         alvoTipo: "pessoa",
         alvoId: pessoa.id,
-        detalhes: { eventos: eventos.length, fonte: f.fonte ?? null, resultado: f.resultado ?? null },
+        detalhes: { eventos: eventos.length, ...resumoFiltro(f), pagina: f.antes ? "seguinte" : "primeira" },
       });
     }
     return { pessoa, podeTimeline, eventos };
@@ -76,13 +74,14 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
   const papeis = ativas.flatMap((c) => c.papeis.map((p) => ({ ...p, fonte: c.conector.nome })));
   const grupos = ativas.flatMap((c) => c.grupos.map((g) => ({ nome: g.grupo.nome, fonte: c.conector.nome })));
   const licencas = ativas.flatMap((c) => c.licencas.map((l) => ({ nome: l.skuNome, habilitada: c.habilitada, fonte: c.conector.nome })));
-  const filtroLink = (extra: Record<string, string | undefined>) => {
-    const p = new URLSearchParams();
-    const tudo = { fonte: f.fonte, resultado: f.resultado, ...extra };
-    for (const [k, v] of Object.entries(tudo)) if (v) p.set(k, v);
-    const s = p.toString();
+  const filtroLink = (extra: Parameters<typeof paramsDoFiltro>[1]) => {
+    const s = paramsDoFiltro(f, extra).toString();
     return `/pessoas/${pessoa.id}${s ? `?${s}` : ""}#timeline`;
   };
+  const consultaExportacao = paramsDoFiltro(f).toString();
+  const ultimo = eventos.at(-1);
+  const proximaPagina = eventos.length === POR_PAGINA && ultimo ? `/pessoas/${pessoa.id}?${new URLSearchParams([...paramsDoFiltro(f), ["antes", cursorDe(ultimo)]]).toString()}#timeline` : null;
+  const temFiltroAvancado = Boolean(f.ip || f.pais || f.aplicativo || f.de || f.ate || f.papel !== "ator");
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-10">
@@ -209,12 +208,43 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
               <span className="mx-1 border-l border-slate-700" />
               <Link href={filtroLink({ resultado: f.resultado === "FALHA" ? undefined : "FALHA" })} className={`rounded-md border px-2 py-1 ${f.resultado === "FALHA" ? "border-red-600 text-red-200" : "border-slate-700 text-slate-400"}`}>Só falhas</Link>
               <span className="ml-auto flex gap-2">
-                <a href={`/api/pessoas/${pessoa.id}/timeline?formato=csv`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">Exportar CSV</a>
-                <a href={`/api/pessoas/${pessoa.id}/timeline?formato=json`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">JSON</a>
+                <a href={`/api/pessoas/${pessoa.id}/timeline?${consultaExportacao ? `${consultaExportacao}&` : ""}formato=csv`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">Exportar CSV</a>
+                <a href={`/api/pessoas/${pessoa.id}/timeline?${consultaExportacao ? `${consultaExportacao}&` : ""}formato=json`} className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-marca-500">JSON</a>
               </span>
             </div>
+            {/* Busca avançada: formulário GET simples (funciona sem JavaScript). */}
+            <form method="get" action={`/pessoas/${pessoa.id}#timeline`} className="mb-4 grid gap-2 rounded-lg border border-slate-800 p-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              {f.fonte ? <input type="hidden" name="fonte" value={f.fonte} /> : null}
+              {f.resultado ? <input type="hidden" name="resultado" value={f.resultado} /> : null}
+              <label className="flex flex-col gap-1 text-slate-400">Envolvimento
+                <select name="papel" defaultValue={f.papel} className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
+                  <option value="ator">Feito pela pessoa</option>
+                  <option value="alvo">Sobre a pessoa</option>
+                  <option value="ambos">Os dois</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">IP
+                <input name="ip" defaultValue={f.ip ?? ""} maxLength={45} placeholder="203.0.113.7" className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200" />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">País
+                <input name="pais" defaultValue={f.pais ?? ""} maxLength={60} placeholder="BR" className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200" />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">Aplicativo
+                <input name="aplicativo" defaultValue={f.aplicativo ?? ""} maxLength={100} placeholder="Office 365" className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200" />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">De
+                <input type="date" name="de" defaultValue={f.de ?? ""} className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200" />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-400">Até
+                <input type="date" name="ate" defaultValue={f.ate ?? ""} className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200" />
+              </label>
+              <div className="flex items-center gap-3 sm:col-span-3 lg:col-span-6">
+                <button type="submit" className="rounded-md border border-marca-600 px-3 py-1 font-semibold text-marca-300 hover:bg-marca-600/20">Filtrar</button>
+                {temFiltroAvancado ? <Link href={filtroLink({ papel: undefined, ip: undefined, pais: undefined, aplicativo: undefined, de: undefined, ate: undefined })} className="text-slate-400 hover:underline">Limpar busca</Link> : null}
+              </div>
+            </form>
             {eventos.length === 0 ? (
-              <Vazio>Nenhum evento no período retido.</Vazio>
+              <Vazio>{f.antes ? "Não há eventos mais antigos com estes filtros." : "Nenhum evento com estes filtros no período retido."}</Vazio>
             ) : (
               <div className="-mx-5 overflow-x-auto">
                 <table className="w-full text-xs">
@@ -243,7 +273,12 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
                 </table>
               </div>
             )}
-            <p className="mt-3 text-[11px] text-slate-600">Esta consulta foi registrada no log de auditoria, assim como cada exportação.</p>
+            {proximaPagina ? (
+              <div className="mt-3 text-center">
+                <Link href={proximaPagina} className="text-xs text-marca-400 hover:underline">Carregar eventos mais antigos →</Link>
+              </div>
+            ) : null}
+            <p className="mt-3 text-[11px] text-slate-600">Esta consulta, com os filtros usados, foi registrada no log de auditoria, assim como cada exportação.</p>
           </>
         )}
       </Cartao>

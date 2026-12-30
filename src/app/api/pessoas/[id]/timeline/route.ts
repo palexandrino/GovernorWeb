@@ -9,6 +9,7 @@ import { registrarAuditoria } from "@/lib/auditoria";
 import { sessaoParaApi } from "@/lib/sessao";
 import { erro, erroInterno } from "@/lib/api";
 import { paraCsv } from "@/lib/exportar";
+import { lerFiltroTimeline, resumoFiltro, whereTimeline } from "@/lib/identidade/filtro-timeline";
 
 const LIMITE = 10_000;
 
@@ -20,7 +21,10 @@ export async function GET(req: Request, { params }: RouteContext<"/api/pessoas/[
   if (!sessao) return erro("Sem permissão.", 403);
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) return erro("Pessoa não encontrada.", 404);
-  const formato = new URL(req.url).searchParams.get("formato") === "json" ? "json" : "csv";
+  const consulta = new URL(req.url).searchParams;
+  const formato = consulta.get("formato") === "json" ? "json" : "csv";
+  // Mesmos filtros da tela (sem cursor: a exportação traz até LIMITE eventos a partir do mais recente).
+  const filtro = { ...lerFiltroTimeline(consulta), antes: undefined };
 
   try {
     const r = await comOrganizacao(sessao, async (tx) => {
@@ -29,17 +33,17 @@ export async function GET(req: Request, { params }: RouteContext<"/api/pessoas/[
         select: { papel: true, acessoTimeline: true },
       });
       if (membro?.papel !== "ADMIN" && !membro?.acessoTimeline) return "sem-acesso" as const;
-      const pessoa = await tx.pessoa.findUnique({ where: { id: id.data }, select: { id: true, nomeExibicao: true, contas: { select: { id: true, login: true } } } });
+      const pessoa = await tx.pessoa.findUnique({ where: { id: id.data }, select: { id: true, nomeExibicao: true, contas: { select: { id: true, login: true, conectorId: true } } } });
       if (!pessoa) return null;
       const login = new Map(pessoa.contas.map((c) => [c.id, c.login]));
-      const eventos = await tx.evento.findMany({ where: { contaId: { in: pessoa.contas.map((c) => c.id) } }, orderBy: { ocorridoEm: "desc" }, take: LIMITE });
+      const eventos = await tx.evento.findMany({ where: whereTimeline(filtro, pessoa.contas), orderBy: [{ ocorridoEm: "desc" }, { id: "desc" }], take: LIMITE });
       await registrarAuditoria(tx, {
         organizacaoId: sessao.organizacaoId,
         operadorId: sessao.operadorId,
         acao: "EXPORTACAO_GERADA",
         alvoTipo: "pessoa",
         alvoId: pessoa.id,
-        detalhes: { formato, eventos: eventos.length },
+        detalhes: { formato, eventos: eventos.length, ...resumoFiltro(filtro) },
       });
       return { eventos, login };
     });

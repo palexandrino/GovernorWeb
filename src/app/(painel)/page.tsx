@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
-import { Cartao, Selo, SeloSeveridade, Vazio, dataHora, ROTULO_CONECTOR } from "@/components/ui";
+import { Cartao, Selo, SeloColetor, SeloLacuna, SeloSeveridade, Vazio, dataHora, ROTULO_CONECTOR } from "@/components/ui";
+import { avaliarLacuna, estadoColetor } from "@/lib/coleta/operacao";
 
 export const metadata: Metadata = { title: "Visão geral · GovernorWeb" };
 
@@ -11,12 +12,12 @@ const ORDEM = ["CRITICA", "ALTA", "MEDIA", "BAIXA"] as const;
 export default async function VisaoGeral() {
   const sessao = await exigirSessao();
   const dados = await comOrganizacao(sessao, async (tx) => {
-    const [pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais] = await Promise.all([
+    const [pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal] = await Promise.all([
       tx.pessoa.count({ where: { situacao: { not: "DESCONHECIDA" } } }),
       tx.conta.count({ where: { removidaEm: null } }),
       tx.conta.count({ where: { removidaEm: null, habilitada: true, papeis: { some: { privilegiado: true, atribuicao: "ATIVA" } } } }),
       tx.constatacao.count({ where: { resolvidaEm: null, regra: "ADMIN_SEM_MFA" } }),
-      tx.conector.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true, nome: true, tipo: true, estado: true, ultimaColetaEm: true, ultimoErro: true } }),
+      tx.conector.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true, nome: true, tipo: true, estado: true, ultimaColetaEm: true, ultimoErro: true, criadoEm: true } }),
       tx.constatacao.groupBy({ by: ["severidade"], where: { resolvidaEm: null }, _count: true }),
       // Críticas primeiro: a ordem alfabética do banco poria "ALTA" antes de "CRITICA".
       Promise.all(
@@ -29,10 +30,17 @@ export default async function VisaoGeral() {
           }),
         ),
       ).then((listas) => listas.flat().slice(0, 6)),
+      // Última coleta completa concluída por conector (testes de acesso não contam).
+      tx.coleta.groupBy({ by: ["conectorId"], where: { estado: "CONCLUIDA", modo: "COMPLETA" }, _max: { concluidaEm: true } }),
+      tx.coletorInstancia.aggregate({ _max: { vistoEm: true } }),
     ]);
-    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais };
+    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal };
   });
 
+  const agora = new Date();
+  const admin = sessao.papel === "ADMIN";
+  const ultimaPorConector = new Map(dados.concluidas.map((g) => [g.conectorId, g._max.concluidaEm]));
+  const ultimoSinal = dados.sinal._max.vistoEm;
   const contagem = new Map(dados.porSeveridade.map((g) => [g.severidade, g._count]));
   const totalAbertas = [...contagem.values()].reduce((a, b) => a + b, 0);
   const cartoes = [
@@ -82,20 +90,31 @@ export default async function VisaoGeral() {
         </Cartao>
 
         <Cartao titulo="Fontes" className="lg:col-span-2" acao={<Link href="/conectores" className="text-xs text-marca-400 hover:underline">Gerenciar →</Link>}>
+          <div className="mb-3">
+            <SeloColetor estado={estadoColetor(ultimoSinal, agora)} ultimoSinal={ultimoSinal} />
+          </div>
           {dados.conectores.length === 0 ? (
             <Vazio>Nenhuma fonte conectada ainda.</Vazio>
           ) : (
             <ul className="space-y-3">
-              {dados.conectores.map((c) => (
-                <li key={c.id} className="rounded-lg border border-slate-800 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-sm font-medium text-white">{c.nome}</p>
-                    <Selo classe={c.estado === "ATIVO" ? "border-emerald-800/70 bg-emerald-950/60 text-emerald-300" : c.estado === "ERRO" ? "border-red-800/70 bg-red-950/60 text-red-300" : undefined}>{c.estado}</Selo>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500">{ROTULO_CONECTOR[c.tipo] ?? c.tipo} · última coleta {dataHora(c.ultimaColetaEm)}</p>
-                  {c.ultimoErro ? <p className="mt-1 text-xs text-red-300">{c.ultimoErro}</p> : null}
-                </li>
-              ))}
+              {dados.conectores.map((c) => {
+                const lacuna = avaliarLacuna(c.tipo, ultimaPorConector.get(c.id) ?? null, c.criadoEm, agora);
+                return (
+                  <li key={c.id} className="rounded-lg border border-slate-800 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-medium text-white">{c.nome}</p>
+                      <span className="flex gap-1">
+                        <SeloLacuna nivel={lacuna.nivel} mensagem={lacuna.mensagem} />
+                        <Selo classe={c.estado === "ATIVO" ? "border-emerald-800/70 bg-emerald-950/60 text-emerald-300" : c.estado === "ERRO" ? "border-red-800/70 bg-red-950/60 text-red-300" : undefined}>{c.estado}</Selo>
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">{ROTULO_CONECTOR[c.tipo] ?? c.tipo} · última coleta {dataHora(c.ultimaColetaEm)}</p>
+                    {lacuna.nivel !== "OK" ? <p className="mt-1 text-xs text-amber-300/90">{lacuna.mensagem}</p> : null}
+                    {/* Detalhe do erro só para ADMIN (pode citar tenant ou permissão). */}
+                    {admin && c.ultimoErro ? <p className="mt-1 text-xs text-red-300">{c.ultimoErro}</p> : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Cartao>

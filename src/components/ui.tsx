@@ -73,3 +73,36 @@ export function SeloMfa({ registrado, resistente }: { registrado: boolean | null
   if (resistente) return <Selo classe="border-emerald-800/70 bg-emerald-950/60 text-emerald-300">MFA forte</Selo>;
   return <Selo classe="border-sky-800/70 bg-sky-950/60 text-sky-300">MFA</Selo>;
 }
+
+// Maps em vez de objetos indexados por texto (evita injeção de propriedade).
+const CLASSE_LACUNA = new Map([
+  ["OK", "border-emerald-800/70 bg-emerald-950/60 text-emerald-300"],
+  ["ATENCAO", "border-amber-800/70 bg-amber-950/60 text-amber-300"],
+  ["CRITICO", "border-red-800/70 bg-red-950/60 text-red-300"],
+]);
+const ROTULO_LACUNA = new Map([["OK", "Em dia"], ["ATENCAO", "Atenção"], ["CRITICO", "Lacuna crítica"]]);
+
+/** Selo da lacuna de coleta (issue #35), com a explicação no título. */
+export function SeloLacuna({ nivel, mensagem }: { nivel: string; mensagem: string }) {
+  return (
+    <Selo classe={CLASSE_LACUNA.get(nivel)} titulo={mensagem}>
+      {ROTULO_LACUNA.get(nivel) ?? nivel}
+    </Selo>
+  );
+}
+
+const TEXTO_COLETOR = new Map([
+  ["ATIVO", { rotulo: "Coletor ativo", classe: CLASSE_LACUNA.get("OK") }],
+  ["SEM_SINAL", { rotulo: "Coletor sem sinal", classe: CLASSE_LACUNA.get("CRITICO") }],
+  ["NUNCA", { rotulo: "Coletor nunca iniciado", classe: CLASSE_LACUNA.get("ATENCAO") }],
+]);
+
+/** Estado do processo coletor pelo heartbeat (nunca mostra o nome da instância). */
+export function SeloColetor({ estado, ultimoSinal }: { estado: string; ultimoSinal: Date | null }) {
+  const t = TEXTO_COLETOR.get(estado) ?? { rotulo: "Coletor nunca iniciado", classe: CLASSE_LACUNA.get("ATENCAO") };
+  return (
+    <Selo classe={t.classe} titulo={ultimoSinal ? `Último sinal: ${dataHora(ultimoSinal)}` : "Nenhum sinal registrado"}>
+      {t.rotulo}
+    </Selo>
+  );
+}

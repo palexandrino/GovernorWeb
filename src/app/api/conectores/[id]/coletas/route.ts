@@ -1,16 +1,23 @@
-/** Coloca uma coleta na fila (ADMIN). O processo coletor executa. */
+/**
+ * Coloca uma coleta na fila (ADMIN). O processo coletor executa.
+ * Corpo opcional: `{ "modo": "TESTE" }` só valida token e consentimento, sem gravar dados.
+ */
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { comOrganizacao } from "@/lib/db/prisma";
 import { registrarAuditoria } from "@/lib/auditoria";
 import { consumir } from "@/lib/rate-limit";
-import { erro, erroInterno, exigirApi } from "@/lib/api";
+import { erro, erroInterno, exigirApi, lerCorpo } from "@/lib/api";
+
+const esquema = z.object({ modo: z.enum(["COMPLETA", "TESTE"]).default("COMPLETA") });
 
 export async function POST(req: Request, { params }: RouteContext<"/api/conectores/[id]/coletas">) {
   const acesso = await exigirApi(req);
   if (!acesso.ok) return acesso.resposta;
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) return erro("Conector não encontrado.", 404);
+  const corpo = await lerCorpo(req, esquema);
+  if (!corpo.ok) return corpo.resposta;
   if (!consumir(`coleta:${acesso.sessao.operadorId}`, 10, 10 * 60_000).permitido) return erro("Muitas coletas seguidas. Aguarde alguns minutos.", 429);
 
   try {
@@ -18,7 +25,7 @@ export async function POST(req: Request, { params }: RouteContext<"/api/conector
       const conector = await tx.conector.findUnique({ where: { id: id.data }, select: { id: true, estado: true } });
       if (!conector) return null;
       const criada = await tx.coleta.create({
-        data: { organizacaoId: acesso.sessao.organizacaoId, conectorId: conector.id, solicitadaPor: acesso.sessao.operadorId },
+        data: { organizacaoId: acesso.sessao.organizacaoId, conectorId: conector.id, solicitadaPor: acesso.sessao.operadorId, modo: corpo.dados.modo },
         select: { id: true },
       });
       await registrarAuditoria(tx, {
@@ -27,6 +34,7 @@ export async function POST(req: Request, { params }: RouteContext<"/api/conector
         acao: "COLETA_SOLICITADA",
         alvoTipo: "conector",
         alvoId: conector.id,
+        detalhes: { modo: corpo.dados.modo },
       });
       return criada;
     });

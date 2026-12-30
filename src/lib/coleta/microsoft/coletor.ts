@@ -305,7 +305,8 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
       resultado: a.result === "success" ? "SUCESSO" : a.result === "failure" ? "FALHA" : "DESCONHECIDO",
       atorIdExterno: a.initiatedBy?.user?.id ?? null,
       atorLogin: texto(a.initiatedBy?.user?.userPrincipalName, 320)?.toLowerCase() ?? texto(a.initiatedBy?.app?.displayName, 320),
-      alvo: texto(alvo?.userPrincipalName ?? alvo?.displayName, 500),
+      // Alvo do tipo usuário: UPN em minúsculas (a busca "sobre a pessoa" compara por igualdade e índice).
+      alvo: alvo?.type === "User" && alvo.userPrincipalName ? texto(alvo.userPrincipalName, 500)?.toLowerCase() ?? null : texto(alvo?.userPrincipalName ?? alvo?.displayName, 500),
       ip: null,
       pais: null,
       cidade: null,

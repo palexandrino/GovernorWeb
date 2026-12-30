@@ -6,6 +6,23 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.1.1] - 2026-12-31
+
+### Adicionado
+- **Busca avançada na timeline** (#34): filtros por envolvimento (feito pela pessoa, sobre a pessoa ou os dois), IP (IPv4 e IPv6), país, aplicativo e período, além de fonte e resultado. Paginação por cursor ("carregar eventos mais antigos"). A exportação CSV/JSON respeita os mesmos filtros, e os filtros usados entram no registro de auditoria da consulta e da exportação.
+- **Heartbeat do coletor e alerta de lacuna** (#35): cada instância do coletor registra sinal a cada 30 segundos (independente da coleta em andamento). O painel mostra "coletor ativo" ou "sem sinal" e, por fonte, se a coleta está em dia, pede atenção (mais de 24 h) ou tem lacuna crítica (metade da retenção da origem: 7 dias no Entra ID sem P1/P2, cerca de 6 meses no Google).
+- **Histórico completo do conector e teste de acesso** (#37): página por conector com todas as coletas paginadas e contagens por estado; botão "Testar acesso" que só obtém o token e faz uma leitura mínima, sem gravar contas nem eventos, para validar o consentimento. O texto do erro aparece só para Admin.
+- **Testes de rota** (#36): testes de integração de todas as rotas de escrita e da exportação contra PostgreSQL real, com sessão simulada (Admin, Leitor, outra organização), origem inválida, Sec-Fetch-Site, corpo inválido ou grande demais e conflitos.
+- **Arquitetura documentada** (#39): diagrama de sequência de uma coleta e diagrama de onde fica cada segredo em relação às fronteiras de confiança.
+
+### Corrigido
+- **Datas geradas pelo banco lidas com o fuso errado** quando o servidor PostgreSQL não usa UTC como padrão: o adapter do Prisma descarta o offset do `timestamptz`, então `now()` (heartbeat, início de coleta, data da auditoria) voltava deslocado. A conexão agora fixa `TimeZone=UTC`, com teste de regressão. Azure e a imagem oficial do Docker já usam UTC, por isso o problema só aparecia em servidores configurados com outro fuso.
+
+### Segurança
+- Ameaças T31 a T33 no modelo STRIDE (heartbeat global, filtros da timeline e abuso do teste de acesso).
+- Tabela `coletor_instancia` com RLS FORCE: a aplicação só lê; escrita só pela função `coletor_heartbeat` (SECURITY DEFINER, sem EXECUTE para PUBLIC), com no máximo 50 instâncias.
+- **Revisão de segurança independente antes da publicação**, com tudo corrigido: o teste de acesso não altera mais o estado nem o último erro do conector (não esconde a falha de uma coleta real) e uma falha no teste é auditada como `CONECTOR_TESTADO`; a busca "sobre a pessoa" só casa alvo do tipo usuário, no mesmo conector da conta e por igualdade (o alvo de usuário passa a ser gravado em minúsculas, com índice parcial), para que um grupo com nome igual ao e-mail dela ou o mesmo UPN em outro tenant não entrem na timeline dela; cursor da paginação e datas impossíveis (ex.: 31/02) são recusados em vez de quebrar a página; fuso UTC também definido nas roles do banco, para conexões por PgBouncer.
+
 ## [0.1.0] — 2026-12-30 — Fase 1a: identidade e atividade
 
 ### Adicionado
