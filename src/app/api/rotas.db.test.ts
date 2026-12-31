@@ -153,6 +153,35 @@ describe("autorização de identificador externo (T38)", () => {
   });
 });
 
+describe("coleta agendada", () => {
+  it("ADMIN agenda e volta para manual, com auditoria; LEITOR, outra organização e valor inválido são recusados", async () => {
+    logar(admin, org, "ADMIN");
+    const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    const { id } = (await (await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Agendado", tenantId }))).json()) as { id: string };
+
+    const r = await rotaConector.PATCH(pedido("PATCH", { agendamentoHoras: 6 }), ctx(id));
+    expect(r.status).toBe(200);
+    const salvo = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conector.findUniqueOrThrow({ where: { id }, select: { agendamentoHoras: true, agendadoPor: true, agendadoEm: true } }));
+    expect(salvo).toMatchObject({ agendamentoHoras: 6, agendadoPor: admin });
+    expect(salvo.agendadoEm).toBeInstanceOf(Date);
+    expect(await contarAuditoria("CONECTOR_AGENDAMENTO_ALTERADO")).toBeGreaterThanOrEqual(1);
+
+    for (const corpo of [{ agendamentoHoras: 2 }, { agendamentoHoras: "24" }, { agendamentoHoras: 24, agendadoPor: leitor }, {}]) {
+      expect((await rotaConector.PATCH(pedido("PATCH", corpo), ctx(id))).status).toBe(400);
+    }
+    logar(leitor, org, "LEITOR");
+    expect((await rotaConector.PATCH(pedido("PATCH", { agendamentoHoras: 1 }), ctx(id))).status).toBe(403);
+    logar(adminB, orgB, "ADMIN");
+    expect((await rotaConector.PATCH(pedido("PATCH", { agendamentoHoras: 1 }), ctx(id))).status).toBe(404);
+
+    logar(admin, org, "ADMIN");
+    expect((await rotaConector.PATCH(pedido("PATCH", { agendamentoHoras: null }), ctx(id))).status).toBe(200);
+    const manual = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conector.findUniqueOrThrow({ where: { id }, select: { agendamentoHoras: true, agendadoPor: true, agendadoEm: true } }));
+    expect(manual).toEqual({ agendamentoHoras: null, agendadoPor: null, agendadoEm: null });
+  });
+});
+
 describe("conectores e coletas", () => {
   it("ADMIN cadastra conector Microsoft; duplicado dá 409; auditoria registra", async () => {
     logar(admin, org, "ADMIN");

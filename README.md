@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância e a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline).
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) e a **v0.2.0-alpha.6** traz a coleta automática por conector.
 
 ## ✨ Destaques
 
@@ -46,7 +46,7 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 | 🛡️ **Postura de identidade** | 21 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conta do DevOps sem identidade no Entra, grupo do Entra em admin do DevOps sem membros lidos, conflito de unificação, licença em conta desabilitada, credencial de aplicativo vencida ou vencendo, segredo com validade longa, aplicativo sem dono, device sem criptografia, fora de conformidade ou sem contato. |
 | 🔑 **Credenciais de aplicativos** | Registros de aplicativo e service principals com segredo ou certificado, com vencimento e dono. Só metadados: o valor da credencial nunca é lido. *(v0.2.0-alpha.1)* |
 | 💻 **Devices da pessoa** | Entra ID, Intune (opcional) e Google (móvel e ChromeOS) ligados à pessoa pelas contas, com conformidade, criptografia e último contato. Não é MDM. *(v0.2.0-alpha.1)* |
-| 📡 **Operação visível** | Heartbeat do coletor, alerta de lacuna quando uma fonte fica sem coleta perto da retenção da origem, histórico completo por conector e teste de acesso que valida o consentimento sem coletar. |
+| 📡 **Operação visível** | Coleta automática por conector (1, 6, 12 ou 24 horas), heartbeat do coletor, alerta de lacuna quando uma fonte fica sem coleta perto da retenção da origem, histórico completo por conector e teste de acesso que valida o consentimento sem coletar. |
 | 🧹 **Contas órfãs** | Pessoa desabilitada (ou removida) numa fonte e ainda ativa em outra. Crítica quando a conta que sobrou é privilegiada. |
 | 🏢 **Multi-tenant de verdade** | Organização → tenants e domínios → subscriptions, numa visão só, com isolamento por Row-Level Security no banco. |
 | 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
@@ -95,11 +95,11 @@ A mesma pessoa com contas no Entra ID, no Google e no Azure DevOps. Desativada n
 
 <img src="docs/screenshots/08-pessoas.png" alt="Lista de pessoas com fontes, MFA, último login e constatações" width="100%">
 
-**Conectores**, com estado do coletor, alerta de lacuna por fonte, consentimento do administrador, coleta sob demanda, teste de acesso e histórico com avisos (ex.: PIM sem licença):
+**Conectores**, com estado do coletor, alerta de lacuna por fonte, consentimento do administrador, coleta automática (a cada 1, 6, 12 ou 24 horas) ou sob demanda, teste de acesso e histórico com avisos (ex.: PIM sem licença):
 
-<img src="docs/screenshots/11-conectores.png" alt="Conectores Microsoft e Google com coletas recentes" width="100%">
+<img src="docs/screenshots/11-conectores.png" alt="Conectores Microsoft, Google e Azure DevOps com coleta automática e coletas recentes" width="100%">
 
-**Histórico completo do conector**, com contagens por estado, testes de acesso e paginação:
+**Histórico completo do conector**, com contagens por estado, coletas agendadas e manuais, testes de acesso e paginação:
 
 <img src="docs/screenshots/13-historico-conector.png" alt="Histórico de coletas e testes de acesso de um conector" width="100%">
 
@@ -311,7 +311,7 @@ npm run bootstrap -- --organizacao "Minha Empresa" --operador <id>
 | `TOTP_ENCRYPTION_KEY` | Chave AES-256 dos segredos TOTP (`openssl rand -hex 32`) |
 | `GW_MS_CLIENT_ID`, `GW_MS_CERT_PEM`, `GW_MS_KEY_PEM` | `.env.coletor`: app multi-tenant do coletor Microsoft, certificado e chave privada (sem client secret). O client ID, público, também vai no `.env` da web |
 | `GW_GOOGLE_SA_EMAIL`, `GW_GOOGLE_SA_KEY_PEM` | `.env.coletor`: service account do coletor Google (delegação em todo o domínio, só `.readonly`) |
-| `GW_COLETOR_INTERVALO_MS`, `GW_RETENCAO_INTERVALO_MS` | `.env.coletor`: intervalo de procura na fila (padrão 15 s) e da retenção em todas as organizações (padrão 1 h) |
+| `GW_COLETOR_INTERVALO_MS`, `GW_RETENCAO_INTERVALO_MS`, `GW_AGENDAMENTO_INTERVALO_MS` | `.env.coletor`: intervalo de procura na fila (padrão 15 s), da retenção em todas as organizações (padrão 1 h) e da conferência das coletas agendadas (padrão 1 min) |
 | `POSTGRES_SUPERUSER_PASSWORD` | Só para o PostgreSQL do docker-compose local |
 
 Os modelos comentados estão em [.env.example](.env.example) (web) e [coletor.env.example](coletor.env.example) (coletor). As chaves dos tenants ficam só no arquivo do coletor: a aplicação web nunca as recebe.
@@ -373,7 +373,7 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [x] **Coletor no Azure** (v0.2.0-alpha.2): Container App sem ingress, identidade própria e acesso ao Key Vault por segredo, conferido no CI.
 - [x] **Google sem chave** (v0.2.0-alpha.3): federação de identidade de carga de trabalho com a identidade gerenciada do coletor e `signJwt` validado na allowlist.
 - [x] **Vários clientes na mesma instância** (v0.2.0-alpha.4): autorização de cada tenant, domínio e organização do DevOps pelo operador da plataforma, imposta no banco (T38).
-- [ ] **Coleta agendada** por conector (o teste de acesso já existe desde a v0.1.1).
+- [x] **Coleta agendada** por conector (v0.2.0-alpha.6): 1, 6, 12 ou 24 horas, em nome de quem agendou e suspensa se ele deixar de ser ADMIN.
 - [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
 - [x] **Certificados e segredos** (v0.2.0-alpha.1): só metadados, com alerta de vencimento, segredo de validade longa e aplicativo sem dono.

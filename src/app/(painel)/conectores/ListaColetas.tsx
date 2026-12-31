@@ -14,6 +14,7 @@ export interface ColetaResumida {
   id: string;
   estado: string;
   modo: string;
+  origem?: string;
   criadaEm: Date;
   concluidaEm: Date | null;
   erro: string | null;
@@ -39,7 +40,7 @@ export default function ListaColetas({ coletas, admin }: { coletas: ColetaResumi
         return (
           <li key={k.id} className="rounded-md border border-slate-800 px-3 py-2">
             <span className="text-slate-300">{dataHora(k.criadaEm)}</span>{" "}
-            {teste ? <Selo>Teste de acesso</Selo> : null} <Selo classe={CLASSE_ESTADO[k.estado]}>{k.estado}</Selo>
+            {teste ? <Selo>Teste de acesso</Selo> : null} {k.origem === "AGENDADA" ? <Selo>Agendada</Selo> : null} <Selo classe={CLASSE_ESTADO[k.estado]}>{k.estado}</Selo>
             {k.estado === "CONCLUIDA" && teste ? <span className="ml-2 text-slate-400">{r.verificado ?? "acesso confirmado"} · {r.duracaoSegundos ?? 0}s</span> : null}
             {k.estado === "CONCLUIDA" && !teste ? (
               <span className="ml-2 text-slate-400">

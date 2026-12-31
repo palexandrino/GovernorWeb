@@ -35,6 +35,14 @@ export interface Coleta {
 }
 
 /** A coleta voltou para a fila e outro processo a assumiu: este não grava nada. */
+/** Coleta agendada cujo autor deixou de ser ADMIN entre o agendamento e a execução. */
+export class ErroAgendamentoSuspenso extends Error {
+  constructor() {
+    super("agendamento suspenso: quem agendou não é mais ADMIN da organização");
+    this.name = "ErroAgendamentoSuspenso";
+  }
+}
+
 export class ErroColetaReassumida extends Error {
   constructor() {
     super("coleta reassumida por outro processo");
@@ -185,14 +193,19 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
   const ctx = { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId };
   const inicio = Date.now();
   let modo = "COMPLETA";
+  let origem = "MANUAL";
   try {
     const lido = await comOrganizacao(ctx, async (tx) => ({
       conector: await tx.conector.findUniqueOrThrow({
         where: { id: coleta.conectorId },
         select: { tipo: true, identificadorExterno: true, configuracao: true, ultimaColetaEm: true },
       }),
-      modo: (await tx.coleta.findUniqueOrThrow({ where: { id: coleta.coletaId }, select: { modo: true } })).modo,
+      ...(await tx.coleta.findUniqueOrThrow({ where: { id: coleta.coletaId }, select: { modo: true, origem: true } })),
+      // Coleta agendada: quem agendou ainda é ADMIN agora (a função do banco conferiu ao criar).
+      autorAdmin: (await tx.membro.count({ where: { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId, papel: "ADMIN" } })) > 0,
     }));
+    origem = lido.origem;
+    if (origem === "AGENDADA" && !lido.autorAdmin) throw new ErroAgendamentoSuspenso();
     const conector = lido.conector;
     await exigirAutorizacao(ctx, conector);
     modo = lido.modo;
@@ -253,7 +266,7 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           acao: "COLETA_CONCLUIDA",
           alvoTipo: "conector",
           alvoId: coleta.conectorId,
-          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas },
+          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas, origem, coletaId: coleta.coletaId },
         });
       },
       { timeoutMs: 300_000 },
@@ -263,6 +276,16 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
   } catch (erro) {
     if (erro instanceof ErroColetaReassumida) {
       log.aviso("coleta reassumida por outro processo; resultado descartado", { coletaId: coleta.coletaId });
+      return "FALHOU";
+    }
+    if (erro instanceof ErroAgendamentoSuspenso) {
+      // Não roda nem audita em nome de quem já não é ADMIN; não marca o conector como em erro.
+      log.aviso("coleta agendada suspensa: autor não é mais ADMIN", { coletaId: coleta.coletaId });
+      try {
+        await comOrganizacao(ctx, (tx) => encerrar(tx, coleta, { estado: "FALHOU", concluidaEm: deps.agora(), erro: erro.message }));
+      } catch (erroRegistro) {
+        log.erro("falha ao encerrar coleta suspensa", { coletaId: coleta.coletaId, erro: erroRegistro instanceof Error ? erroRegistro.name : "desconhecido" });
+      }
       return "FALHOU";
     }
     const mensagem = mensagemSegura(erro);
@@ -288,7 +311,7 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           acao: "COLETA_FALHOU",
           alvoTipo: "conector",
           alvoId: coleta.conectorId,
-          detalhes: { erro: mensagem },
+          detalhes: { erro: mensagem, origem, coletaId: coleta.coletaId },
         });
       });
     } catch (erroRegistro) {

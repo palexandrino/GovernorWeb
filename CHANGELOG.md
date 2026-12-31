@@ -6,6 +6,27 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.6] - 2026-12-31 — coleta automática
+
+### Adicionado
+- **Coleta agendada por conector**: o ADMIN escolhe *A cada hora*, *A cada 6 horas*, *A cada 12 horas* ou *Diária* (ou deixa manual) na tela de conectores. O coletor confere a cada minuto o que venceu e põe na mesma fila das coletas manuais. A tela mostra a próxima coleta prevista e marca as coletas agendadas no histórico.
+- Coletas agendadas saem em nome de quem salvou o agendamento, enquanto ele for ADMIN da organização. Se deixar de ser, o agendamento fica suspenso e a tela avisa; outro ADMIN assume salvando de novo.
+
+### Segurança
+- Intervalos fixos validados na API e no banco (CHECK). O intervalo conta também as coletas que falharam, para não martelar a fonte quando o acesso foi revogado, e nunca há duas coletas do mesmo conector na fila.
+- Mudança de agendamento registrada na trilha de auditoria (`CONECTOR_AGENDAMENTO_ALTERADO`).
+- Função `coleta_agendar_vencidas()` (SECURITY DEFINER, `search_path` fixo), com policy de leitura da dona restrita a conectores agendados. Modelo de ameaças: T41.
+- Trigger no banco: só o próprio ADMIN grava um agendamento em seu nome, nem a aplicação com acesso direto ao banco atribui a coleta a outro operador.
+- Conector com autorização revogada (T38) não recebe coleta agendada.
+- Histórico de coletas com retenção de 180 dias (coletas encerradas), aplicada pelo coletor junto com a retenção da timeline.
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - a conferência do que venceu varria o índice da organização inteira (10 s com 700 conectores e 700 mil coletas; agora milissegundos);
+  - conectores com coleta parada na fila ocupavam o lote e deixavam outros, inclusive de outras organizações, sem coleta (agora ficam de fora, e vai primeiro quem está há mais tempo sem coleta);
+  - a tela considerava ADMIN de outra organização ao dizer se o agendamento estava ativo;
+  - coleta agendada já na fila rodava em nome de quem tinha deixado de ser ADMIN (agora encerra como suspensa, sem rodar nem auditar em nome dele);
+  - a trilha de auditoria passa a trazer a origem e o id da coleta, e de quem o agendamento foi assumido;
+  - limite de 20 alterações de agendamento a cada 10 minutos por ADMIN.
+
 ## [0.2.0-alpha.5] - 2026-12-31 — Azure DevOps completo
 
 ### Adicionado
