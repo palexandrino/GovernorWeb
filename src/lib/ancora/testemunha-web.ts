@@ -6,7 +6,7 @@
  * destino `arquivo` (GW_ANCORA_ARQUIVO). Em produção, só o Blob vale.
  */
 import "server-only";
-import { readFile, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { cabecaAuditoriaDaOrganizacao, lerLinhasAuditoria, tipoTabelaAuditoria } from "@/lib/db/prisma";
 import { extrairAncoras } from "./documento";
 import type { LeituraBlob } from "./destinos";
@@ -16,10 +16,24 @@ import { testemunharComCache, type Testemunho } from "./testemunha";
 const MAX_ARQUIVO_BYTES = 10 * 1024 * 1024;
 
 async function lerArquivoDeDesenvolvimento(caminho: string): Promise<LeituraBlob> {
+  // Um só descritor e leitura limitada a MAX+1 bytes: sem stat antes do read, não há janela entre
+  // conferir o tamanho e ler (TOCTOU); o limite vale para o que foi de fato lido.
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- caminho fixo da configuração (GW_ANCORA_ARQUIVO), só fora de produção
-  if ((await stat(caminho)).size > MAX_ARQUIVO_BYTES) throw new Error("arquivo de âncoras grande demais");
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- idem
-  const texto = await readFile(caminho, "utf8");
+  const arquivo = await open(caminho, "r");
+  let texto: string;
+  try {
+    const buffer = Buffer.alloc(MAX_ARQUIVO_BYTES + 1);
+    let lidos = 0;
+    while (lidos < buffer.length) {
+      const { bytesRead } = await arquivo.read(buffer, lidos, buffer.length - lidos, null);
+      if (bytesRead === 0) break;
+      lidos += bytesRead;
+    }
+    if (lidos > MAX_ARQUIVO_BYTES) throw new Error("arquivo de âncoras grande demais");
+    texto = buffer.subarray(0, lidos).toString("utf8");
+  } finally {
+    await arquivo.close();
+  }
   const { ancoras, invalidas } = extrairAncoras(texto);
   return { ancoras, anomalias: invalidas ? [`${invalidas} linha(s) inválida(s) no arquivo de âncoras`] : [] };
 }
