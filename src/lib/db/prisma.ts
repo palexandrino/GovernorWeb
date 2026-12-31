@@ -13,11 +13,9 @@ import { PrismaClient, type Prisma } from "@/generated/prisma/client";
 import { log } from "@/lib/log";
 import { SQL_TIPO_TABELA, sqlConfigurarSessao, sqlLinhas, type LinhaAuditoria } from "@/lib/ancora/cadeia";
 
-const globalParaPrisma = globalThis as unknown as { prismaBase?: PrismaClient };
+const globalParaPrisma = globalThis as unknown as { prismaClientes?: Map<string, PrismaClient> };
 
-function criarCliente(): PrismaClient {
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL não configurada.");
+function criarCliente(url: string): PrismaClient {
   // Sessão sempre em UTC: o adapter descarta o offset ao ler timestamptz, então um
   // servidor com outro fuso padrão deslocaria as datas geradas pelo banco (now()).
   return new PrismaClient({ adapter: new PrismaPg({ connectionString: url, options: "-c TimeZone=UTC" }) });
@@ -27,10 +25,27 @@ function criarCliente(): PrismaClient {
  * Cliente base, criado no primeiro uso (e não ao importar o módulo): o `next build`
  * importa as rotas para coletar metadados e não tem DATABASE_URL.
  * Uso restrito a este módulo e ao login (função SECURITY DEFINER).
+ *
+ * A web e o coletor rodam em processos separados, cada um com a própria DATABASE_URL
+ * (roles governorweb_app e governorweb_coletor, issue #52). O cliente é escolhido pela URL
+ * vigente para que os testes de banco exercitem as duas roles no mesmo processo.
  */
 function base(): PrismaClient {
-  globalParaPrisma.prismaBase ??= criarCliente();
-  return globalParaPrisma.prismaBase;
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL não configurada.");
+  globalParaPrisma.prismaClientes ??= new Map();
+  let cliente = globalParaPrisma.prismaClientes.get(url);
+  if (!cliente) {
+    cliente = criarCliente(url);
+    globalParaPrisma.prismaClientes.set(url, cliente);
+  }
+  return cliente;
+}
+
+/** Role com que este processo fala com o banco (o coletor confere na partida). */
+export async function roleDoBanco(): Promise<string> {
+  const [l] = await base().$queryRaw<{ role: string }[]>`SELECT current_user::text AS role`;
+  return l?.role ?? "";
 }
 
 const esquemaContexto = z.object({
@@ -146,6 +161,17 @@ export async function lerLinhasAuditoria(organizacaoId: string, depoisDe: bigint
     await tx.$executeRaw`SET TRANSACTION READ ONLY`;
     await tx.$queryRaw(sqlConfigurarSessao(org));
     return tx.$queryRaw<LinhaAuditoria[]>(sqlLinhas(org, depoisDe, limite));
+  });
+}
+
+/** Última sequência da trilha de uma organização, lida pela role de quem chama (testemunha da web). */
+export async function cabecaAuditoriaDaOrganizacao(organizacaoId: string): Promise<bigint | null> {
+  const org = z.uuid().parse(organizacaoId);
+  return base().$transaction(async (tx) => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await tx.$executeRaw`SELECT set_config('app.org_id', ${org}, true)`;
+    const [l] = await tx.$queryRaw<{ seq: bigint | null }[]>`SELECT max(seq) AS seq FROM registro_auditoria WHERE organizacao_id = ${org}::uuid`;
+    return l?.seq === null || l?.seq === undefined ? null : BigInt(l.seq);
   });
 }
 

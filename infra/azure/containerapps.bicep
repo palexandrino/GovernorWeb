@@ -79,6 +79,10 @@ param postgresAdminSenha string
 param senhaApp string
 
 @secure()
+@description('Senha da role governorweb_coletor (obrigatória com coletor). Vira a DATABASE_URL do coletor no Key Vault.')
+param senhaColetor string = ''
+
+@secure()
 @description('Segredo do NextAuth (mínimo 32 caracteres). Gere com: openssl rand -base64 48')
 param nextauthSecret string
 
@@ -154,6 +158,7 @@ module ancora 'modulos/ancora.bicep' = if (comColetor) {
     local: local
     redeId: base.outputs.redeId
     coletorPrincipalId: comColetor ? identidadeColetor!.properties.principalId : ''
+    webPrincipalId: identidade.properties.principalId
     retencaoDias: retencaoAncoraDias
     logsId: base.outputs.logsId
     nomeColetor: '${prefixo}-coletor'
@@ -168,6 +173,7 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
     cofreNome: base.outputs.cofreNome
     postgresHost: base.outputs.postgresHost
     senhaApp: senhaApp
+    senhaColetor: senhaColetor
     nextauthSecret: nextauthSecret
     totpChave: totpChave
     entraClientId: entraClientId
@@ -263,7 +269,12 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao) 
             { name: 'NEXTAUTH_URL', value: 'https://${hostAplicacao}' }
             // Identificador público, só para montar o link de consentimento do administrador.
             { name: 'GW_MS_CLIENT_ID', value: msClientId }
-          ])
+          ], comColetor && ancoraBlobAtiva ? [
+            // Testemunha da âncora (issue #52): a web só LÊ o container imutável, com a própria identidade.
+            // Só depois que o coletor passa a gravar no Blob: com o container vazio, a tela acusaria falta de âncora.
+            { name: 'GW_ANCORA_BLOB_URL', value: ancora!.outputs.urlContainer }
+            { name: 'GW_AZURE_CLIENT_ID', value: identidade.properties.clientId }
+          ] : [])
         }
       ]
       // Uma réplica: o limite de tentativas do MFA fica em memória (exceção E4).
@@ -279,13 +290,13 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicacao) 
 
 // Mesma regra do módulo segredos (calculada aqui porque o for precisa dela no início do deploy).
 var segredosColetor = concat(
-  ['database-url'],
+  ['database-url-coletor'],
   empty(msClientId) ? [] : ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'],
   empty(googleSaEmail) ? [] : ['gw-google-sa-email'],
   empty(googleSaEmail) || !empty(googleWifAudience) ? [] : ['gw-google-sa-key-pem']
 )
 var variavelDoSegredo = {
-  'database-url': 'DATABASE_URL'
+  'database-url-coletor': 'DATABASE_URL'
   'gw-ms-client-id': 'GW_MS_CLIENT_ID'
   'gw-ms-cert-pem': 'GW_MS_CERT_PEM'
   'gw-ms-key-pem': 'GW_MS_KEY_PEM'

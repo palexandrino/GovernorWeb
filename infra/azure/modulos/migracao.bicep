@@ -40,6 +40,10 @@ param senhaDona string
 @description('Senha da role governorweb_app (a mesma da DATABASE_URL guardada no Key Vault). Só na migração.')
 param senhaApp string = ''
 
+@secure()
+@description('Senha da role governorweb_coletor (a mesma da database-url-coletor). Vazia = a role fica como está. Só na migração.')
+param senhaColetor string = ''
+
 var ehMigracao = tarefa == 'migracao'
 
 // Menor privilégio: o bootstrap recebe só o host e a senha da role dona.
@@ -51,6 +55,7 @@ var variaveisMigracao = [
   { name: 'POSTGRES_ADMIN_USER', value: postgresAdminLogin }
   { name: 'POSTGRES_ADMIN_PASSWORD', secureValue: postgresAdminSenha }
   { name: 'APP_PASSWORD', secureValue: senhaApp }
+  { name: 'COLETOR_PASSWORD', secureValue: senhaColetor }
 ]
 
 resource migracao 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {

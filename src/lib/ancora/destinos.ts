@@ -146,13 +146,28 @@ const NOME_ANCORA = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * sequência são falha. Nome com mais de uma versão (sobrescrita), sem versão atual (apagado) ou
  * fora do padrão é anomalia.
  */
-export async function lerAncorasDoBlob(url: string, opcoes: { clientId?: string; fetchImpl?: typeof fetch; fetchIdentidade?: typeof fetch; prefixo?: string } = {}): Promise<LeituraBlob> {
+/** Mais blobs que o teto pedido: volume anormal (âncoras são uma por hora por organização, no máximo). */
+export class ErroAncoraVolume extends ErroAncora {}
+
+const MAX_ANOMALIAS = 100;
+
+export async function lerAncorasDoBlob(
+  url: string,
+  opcoes: { clientId?: string; fetchImpl?: typeof fetch; fetchIdentidade?: typeof fetch; prefixo?: string; maxBlobs?: number; cancelado?: () => boolean } = {},
+): Promise<LeituraBlob> {
   const { conta, container } = validarUrlBlob(url);
   const cliente = clienteBlob(conta, container, opcoes);
   const porNome = new Map<string, { versoes: number; atual: boolean; modificado: string }>();
   const anomalias: string[] = [];
   let marcador = "";
+  let vistos = 0;
+  let anomaliasOmitidas = 0;
+  const anomalia = (texto: string) => {
+    if (anomalias.length < MAX_ANOMALIAS) anomalias.push(texto);
+    else anomaliasOmitidas++;
+  };
   for (let pagina = 0; pagina < 100_000; pagina++) {
+    if (opcoes.cancelado?.()) throw new ErroAncora("leitura das âncoras cancelada (tempo limite)");
     const consulta: Record<string, string> = { restype: "container", comp: "list", include: "versions,deleted" };
     if (opcoes.prefixo) consulta.prefix = opcoes.prefixo;
     if (marcador) consulta.marker = marcador;
@@ -162,8 +177,9 @@ export async function lerAncorasDoBlob(url: string, opcoes: { clientId?: string;
     for (const bloco of xml.matchAll(/<Blob>([\s\S]*?)<\/Blob>/g)) {
       const corpo = bloco[1] ?? "";
       const nome = /<Name>([^<]*)<\/Name>/.exec(corpo)?.[1] ?? "";
+      if (opcoes.maxBlobs !== undefined && ++vistos > opcoes.maxBlobs) throw new ErroAncoraVolume(`volume anormal no armazenamento da âncora (mais de ${opcoes.maxBlobs} blobs e versões)`);
       if (!NOME_ANCORA.test(nome)) {
-        anomalias.push(`blob fora do padrão no container: ${nome.slice(0, 80)}`);
+        anomalia(`blob fora do padrão no container: ${nome.slice(0, 80)}`);
         continue;
       }
       const atual = /<IsCurrentVersion>true<\/IsCurrentVersion>/.test(corpo) && !/<Deleted>true<\/Deleted>/.test(corpo);
@@ -180,12 +196,13 @@ export async function lerAncorasDoBlob(url: string, opcoes: { clientId?: string;
 
   const ancoras: DocumentoAncora[] = [];
   for (const [nome, e] of porNome) {
-    if (e.versoes > 1) anomalias.push(`a âncora ${nome} foi sobrescrita (${e.versoes} versões)`);
-    if (!e.atual) anomalias.push(`a versão atual da âncora ${nome} foi apagada`);
+    if (e.versoes > 1) anomalia(`a âncora ${nome} foi sobrescrita (${e.versoes} versões)`);
+    if (!e.atual) anomalia(`a versão atual da âncora ${nome} foi apagada`);
     const m = NOME_ANCORA.exec(nome) as RegExpExecArray;
     const quando = Number.isNaN(Date.parse(e.modificado)) ? new Date(0).toISOString() : new Date(e.modificado).toISOString();
     ancoras.push({ versao: VERSAO_ANCORA, organizacaoId: m[1] as string, seq: BigInt(m[2] as string).toString(), hash: m[3] as string, cabecaEm: quando, exportadaEm: quando });
   }
+  if (anomaliasOmitidas > 0) anomalias.push(`e mais ${anomaliasOmitidas} anomalia(s) no armazenamento da âncora`);
   return { ancoras, anomalias };
 }
 

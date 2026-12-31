@@ -106,7 +106,7 @@ describe("leitura das âncoras no Blob", () => {
     return `<EnumerationResults><Blobs>${itens}</Blobs><NextMarker>${proximo}</NextMarker></EnumerationResults>`;
   }
 
-  async function ler(paginas: string[]) {
+  async function ler(paginas: string[], extra: { maxBlobs?: number; cancelado?: () => boolean } = {}) {
     process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
     process.env.IDENTITY_HEADER = "h";
     const urls: string[] = [];
@@ -114,7 +114,7 @@ describe("leitura das âncoras no Blob", () => {
       urls.push(String(url));
       return new Response(paginas.shift() ?? listagem([]));
     }) as unknown as typeof fetch;
-    const leitura = await (await import("./destinos")).lerAncorasDoBlob("https://conta1.blob.core.windows.net/ancora", { fetchImpl, fetchIdentidade: (async () => Response.json({ access_token: "tk" })) as unknown as typeof fetch });
+    const leitura = await (await import("./destinos")).lerAncorasDoBlob("https://conta1.blob.core.windows.net/ancora", { fetchImpl, fetchIdentidade: (async () => Response.json({ access_token: "tk" })) as unknown as typeof fetch, ...extra });
     return { leitura, urls };
   }
 
@@ -128,6 +128,17 @@ describe("leitura das âncoras no Blob", () => {
     expect(leitura.ancoras[0]?.exportadaEm).toBe("2027-01-02T10:00:00.000Z");
     expect(urls.every((u) => u.includes("comp=list"))).toBe(true);
     expect(urls.some((u) => u.includes("include=versions%2Cdeleted") && u.includes("marker=m2"))).toBe(true);
+  });
+
+  it("teto de blobs: volume anormal falha cedo; muitas anomalias são resumidas; cancelamento para entre páginas", async () => {
+    const { ErroAncoraVolume } = await import("./destinos");
+    const muitos = Array.from({ length: 30 }, (_, i) => ({ nome: `${ORG}/${String(i + 1).padStart(20, "0")}-${H1}.json`, versao: `v${i}`, atual: true }));
+    await expect(ler([listagem(muitos)], { maxBlobs: 10 })).rejects.toBeInstanceOf(ErroAncoraVolume);
+    const lixo = Array.from({ length: 150 }, (_, i) => ({ nome: `lixo-${i}.txt`, versao: `x${i}`, atual: true }));
+    const { leitura } = await ler([listagem(lixo)]);
+    expect(leitura.anomalias).toHaveLength(101);
+    expect(leitura.anomalias.at(-1)).toMatch(/e mais 50 anomalia/);
+    await expect(ler([listagem(muitos.slice(0, 1), "m2")], { cancelado: () => true })).rejects.toThrow(/cancelada/);
   });
 
   it("sobrescrita, versão atual apagada e nome fora do padrão viram anomalia; âncora plantada aparece junto das legítimas", async () => {

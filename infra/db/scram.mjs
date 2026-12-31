@@ -5,12 +5,12 @@
 // Uso: node infra/db/scram.mjs NOME_DA_VARIAVEL   (lê a senha da variável de ambiente)
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 
-// Só as duas variáveis esperadas: o nome vem da linha de comando e não pode apontar
+// Só as variáveis esperadas: o nome vem da linha de comando e não pode apontar
 // para outra variável do ambiente.
-const PERMITIDAS = new Set(["OWNER_PASSWORD", "APP_PASSWORD"]);
+const PERMITIDAS = new Set(["OWNER_PASSWORD", "APP_PASSWORD", "COLETOR_PASSWORD"]);
 const nome = process.argv[2];
 if (!nome || !PERMITIDAS.has(nome)) {
-  console.error("Uso: node infra/db/scram.mjs OWNER_PASSWORD|APP_PASSWORD");
+  console.error("Uso: node infra/db/scram.mjs OWNER_PASSWORD|APP_PASSWORD|COLETOR_PASSWORD");
   process.exit(1);
 }
 // eslint-disable-next-line security/detect-object-injection -- `nome` validado contra a lista acima

@@ -8,11 +8,9 @@ import "server-only";
 import { z } from "zod";
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 
+// Login, MFA e sessão vão para evento_seguranca (registrarEventoSeguranca), não para esta trilha.
+// Cada ação tem dono no banco (policy de inserção por role; teste em papeis.db.test.ts).
 export const ACOES_AUDITORIA = [
-  "LOGIN",
-  "LOGIN_NEGADO",
-  "TOTP_ATIVADO",
-  "TOTP_FALHOU",
   "ORGANIZACAO_SELECIONADA",
   "CONECTOR_CRIADO",
   "CONECTOR_RECUSADO",
@@ -20,7 +18,6 @@ export const ACOES_AUDITORIA = [
   "IDENTIFICADOR_REVOGADO",
   "CONECTOR_AGENDAMENTO_ALTERADO",
   "CONECTOR_REMOVIDO",
-  "CONECTOR_ATUALIZADO",
   "COLETA_SOLICITADA",
   "COLETA_CONCLUIDA",
   "COLETA_FALHOU",

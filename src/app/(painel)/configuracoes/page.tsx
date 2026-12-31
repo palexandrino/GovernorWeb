@@ -3,6 +3,8 @@ import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
 import { Cabecalho, Cartao, CLASSE_LACUNA, dataHora, Selo } from "@/components/ui";
 import { situacaoAncora, type SituacaoAncora } from "@/lib/ancora/estado";
+import { Suspense } from "react";
+import TestemunhaAncora from "./TestemunhaAncora";
 import Retencao from "./Retencao";
 import AcessoTimeline from "./AcessoTimeline";
 import TokensApi, { type TokenListado } from "./TokensApi";
@@ -112,8 +114,12 @@ export default async function Configuracoes() {
             <dd className="text-slate-200">{ancora ? ancora.destinos.join(", ") : "—"}</dd>
           </div>
         </dl>
+        {/* Não segura a tela: a conferência lê o Blob e recalcula a cadeia (até 8 s, com cache). */}
+        <Suspense fallback={<p className="mt-4 rounded-lg border border-slate-800 p-3 text-xs text-slate-500">Conferindo a trilha direto no armazenamento imutável…</p>}>
+          <TestemunhaAncora organizacaoId={sessao.organizacaoId} />
+        </Suspense>
         <p className="mt-3 text-xs text-slate-500">
-          Cada registro leva o hash do anterior, e o coletor guarda a cabeça da cadeia fora do banco (log da plataforma e armazenamento imutável). Este cartão lê o próprio banco: a prova de que nada foi reescrito nem cortado, inclusive por quem administra o banco, é rodar <code className="text-slate-300">npm run auditoria:verificar</code> com as âncoras guardadas fora (docs/implantacao-azure.md).
+          Cada registro leva o hash do anterior, e o coletor guarda a cabeça da cadeia fora do banco (log da plataforma e armazenamento imutável). O selo do alto lê o próprio banco; a conferência independente lê as âncoras direto do armazenamento, com a identidade da web e só leitura, e recalcula a cadeia sem funções do banco. A prova também contra quem administra o banco inteiro continua sendo <code className="text-slate-300">npm run auditoria:verificar</code> com as âncoras guardadas fora (docs/implantacao-azure.md).
         </p>
       </Cartao>
 

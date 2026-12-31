@@ -124,8 +124,10 @@ flowchart LR
 
 São dois processos com responsabilidades separadas:
 
-- **Coletores:** os únicos com credencial para os tenants. Rodam como processo separado, pegam coletas de uma fila em tabela própria (`FOR UPDATE SKIP LOCKED`, com RLS) e gravam no banco.
-- **Painel web:** só lê o banco. Nunca fala com os tenants.
+- **Coletores:** os únicos com credencial para os tenants. Rodam como processo separado, pegam coletas de uma fila em tabela própria (`FOR UPDATE SKIP LOCKED`, com RLS) e gravam no banco com a role própria `governorweb_coletor`.
+- **Painel web:** lê os dados coletados com a role `governorweb_app` e nunca fala com os tenants. Grava só o que é dele: conectores, fila de coletas, membros, MFA, retenção, tokens e o vínculo manual conta → pessoa.
+
+Cada processo tem a própria role no PostgreSQL (issue #52, ameaça T43), as duas sem BYPASSRLS e sob as mesmas policies de RLS. A web não grava dados coletados nem executa as funções do coletor (fila, retenção, heartbeat, âncora); o coletor não lê MFA, sessões nem tokens e não altera membros, autorizações nem a configuração dos conectores. O coletor recusa partir com outra role.
 
 ### Fluxo de uma coleta (v0.1)
 
@@ -168,7 +170,7 @@ flowchart TB
         C["Certificado do app multi-tenant<br/>chave da service account do Google (até a federação)"]
     end
     subgraph Banco["Fronteira 2 — PostgreSQL"]
-        B["Sem segredo de cliente<br/>RLS FORCE · role da aplicação sem BYPASSRLS<br/>auditoria com hash encadeado"]
+        B["Sem segredo de cliente<br/>RLS FORCE · roles da web e do coletor separadas, sem BYPASSRLS<br/>auditoria com hash encadeado"]
     end
     subgraph Fontes["Fronteira 3 — tenants monitorados"]
         F["Permissões só de leitura<br/>consentidas pelo admin de cada tenant"]

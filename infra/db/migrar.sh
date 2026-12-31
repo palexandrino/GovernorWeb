@@ -8,6 +8,8 @@
 #
 # Variáveis esperadas (nunca são impressas):
 #   POSTGRES_HOST, POSTGRES_ADMIN_USER, POSTGRES_ADMIN_PASSWORD, OWNER_PASSWORD, APP_PASSWORD
+#   COLETOR_PASSWORD (opcional: vazia ou ausente = a role governorweb_coletor fica como está;
+#   para desligar o login de propósito, rode 00-roles.sql com -v coletor_password= vazio)
 set -eu
 
 for v in POSTGRES_HOST POSTGRES_ADMIN_USER POSTGRES_ADMIN_PASSWORD OWNER_PASSWORD APP_PASSWORD; do
@@ -26,12 +28,16 @@ RAIZES=/etc/ssl/certs/ca-certificates.crt
 GW_OWNER_SECRET="$(node infra/db/scram.mjs OWNER_PASSWORD)"
 GW_APP_SECRET="$(node infra/db/scram.mjs APP_PASSWORD)"
 export GW_OWNER_SECRET GW_APP_SECRET
+if [ -n "${COLETOR_PASSWORD:-}" ]; then
+  GW_COLETOR_SECRET="$(node infra/db/scram.mjs COLETOR_PASSWORD)"
+  export GW_COLETOR_SECRET
+fi
 
 echo "1/2 Criando roles e aplicando senhas..."
 PGPASSWORD="$POSTGRES_ADMIN_PASSWORD" PGSSLMODE=verify-full PGSSLROOTCERT="$RAIZES" psql \
   -h "$POSTGRES_HOST" -U "$POSTGRES_ADMIN_USER" -d governorweb \
   -v ON_ERROR_STOP=1 -q -f infra/db/00-roles.sql
-unset GW_OWNER_SECRET GW_APP_SECRET
+unset GW_OWNER_SECRET GW_APP_SECRET GW_COLETOR_SECRET
 
 # URL da role dona, com a senha codificada para URL. O motor de migração do Prisma
 # só verifica o certificado com sslaccept=strict (sslmode=verify-full é ignorado por ele).

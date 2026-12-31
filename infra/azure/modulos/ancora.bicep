@@ -23,6 +23,9 @@ param redeId string
 @description('Principal ID da identidade gerenciada do coletor.')
 param coletorPrincipalId string
 
+@description('Principal ID da identidade gerenciada da web: só leitura, para a testemunha da âncora (issue #52). Vazio = sem testemunha.')
+param webPrincipalId string = ''
+
 @minValue(30)
 @maxValue(3650)
 @description('Retenção imutável de cada âncora, em dias.')
@@ -45,6 +48,7 @@ var nomeConta = take(toLower('${replace(prefixo, '-', '')}anc${sufixo}'), 24)
 var nomeContainer = 'ancora-auditoria'
 // Storage Blob Data Contributor: grava e lê blobs. Não altera a política de imutabilidade (plano de controle).
 var roleBlobContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var roleBlobReader = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
 
 resource conta 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: nomeConta
@@ -111,6 +115,18 @@ resource acessoColetor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     principalId: coletorPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleBlobContributor)
+  }
+}
+
+// Testemunha (issue #52): a web lê as âncoras e confere a cadeia sem depender do coletor.
+// Só leitura e só no container: comprometer a web não permite gravar nem apagar âncora.
+resource acessoWebLeitura 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(webPrincipalId)) {
+  name: guid(container.id, webPrincipalId, roleBlobReader)
+  scope: container
+  properties: {
+    principalId: webPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleBlobReader)
   }
 }
 

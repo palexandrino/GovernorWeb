@@ -3,12 +3,14 @@
  *
  * Variáveis:
  *   DATABASE_URL            role da aplicação (governorweb_app)
+ *   DATABASE_URL_COLETOR    role do coletor (governorweb_coletor), que grava os dados coletados
  *   DATABASE_URL_MIGRATE    role dona (governorweb_owner), usada só para preparar dados
  *   DATABASE_URL_SUPERUSER  opcional; habilita o teste de adulteração da cadeia
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool, type PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
+import { poolColetor } from "@/test/papeis";
 
 const urlApp = process.env.DATABASE_URL;
 const urlDona = process.env.DATABASE_URL_MIGRATE;
@@ -18,13 +20,16 @@ if (!urlApp || !urlDona) throw new Error("Defina DATABASE_URL e DATABASE_URL_MIG
 
 const app = new Pool({ connectionString: urlApp, max: 25 });
 const dona = new Pool({ connectionString: urlDona, max: 2 });
+// Pessoas e contas são gravadas pelo coletor (issue #52); o isolamento vale igual para ele.
+const coletor = poolColetor(4);
 
 /** Executa `fn` numa transação com o contexto de organização e operador definido. */
 async function comContexto<T>(
   ctx: { org?: string; operador?: string },
   fn: (c: PoolClient) => Promise<T>,
+  pool: Pool = app,
 ): Promise<T> {
-  const c = await app.connect();
+  const c = await pool.connect();
   try {
     await c.query("BEGIN");
     await c.query("SELECT set_config('app.org_id', $1, true), set_config('app.operador_id', $2, true)", [
@@ -87,11 +92,12 @@ beforeAll(async () => {
   );
   pessoaB = await comContexto({ org: orgB }, async (c) =>
     (await c.query("INSERT INTO pessoa (organizacao_id, nome_exibicao) VALUES ($1, 'Pessoa B') RETURNING id", [orgB])).rows[0].id,
-  );
+  coletor);
 });
 
 afterAll(async () => {
   await app.end();
+  await coletor.end();
   await dona.end();
 });
 
@@ -128,28 +134,30 @@ describe("RLS: uma organização não alcança a outra", () => {
 
   it("A não altera nem apaga dado de B", async () => {
     await comContexto({ org: orgA }, async (c) => {
-      expect((await c.query("UPDATE pessoa SET nome_exibicao = 'x' WHERE id = $1", [pessoaB])).rowCount).toBe(0);
       expect((await c.query("DELETE FROM conector WHERE id = $1", [conectorB])).rowCount).toBe(0);
     });
+    await comContexto({ org: orgA }, async (c) => {
+      expect((await c.query("UPDATE pessoa SET nome_exibicao = 'x' WHERE id = $1", [pessoaB])).rowCount).toBe(0);
+    }, coletor);
   });
 
   it("A não insere dado com organizacao_id de B", async () => {
     await expect(
-      comContexto({ org: orgA }, (c) => c.query("INSERT INTO pessoa (organizacao_id, nome_exibicao) VALUES ($1, 'intrusa')", [orgB])),
+      comContexto({ org: orgA }, (c) => c.query("INSERT INTO pessoa (organizacao_id, nome_exibicao) VALUES ($1, 'intrusa')", [orgB]), coletor),
     ).rejects.toThrow(/row-level security/);
   });
 
   it("A não move um registro próprio para B", async () => {
     await expect(
       comContexto({ org: orgA }, (c) => c.query("UPDATE conector SET organizacao_id = $1 WHERE id = $2", [orgB, conectorA])),
-    ).rejects.toThrow(/row-level security|violates|não autorizado/);
+    ).rejects.toThrow(/row-level security|violates|não autorizado|permission denied/);
   });
 
   it("conta de A não pode apontar para conector de B", async () => {
     await expect(
       comContexto({ org: orgA }, (c) =>
         c.query("INSERT INTO conta (organizacao_id, conector_id, id_externo, tipo) VALUES ($1, $2, 'u1', 'USUARIO')", [orgA, conectorB]),
-      ),
+      coletor),
     ).rejects.toThrow(/foreign key/);
   });
 
@@ -198,16 +206,24 @@ describe("autorização de identificador externo (T38)", () => {
         comContexto({ org: orgB }, (c) => c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'MICROSOFT', 'x', $2)", [orgB, valor])),
       ).rejects.toThrow(/não autorizado/);
     }
-    // Nem levando um conector existente para o identificador da outra.
-    await expect(comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET tipo = 'MICROSOFT', identificador_externo = $1 WHERE id = $2", [id, conectorB]))).rejects.toThrow(/não autorizado/);
+    // Nem levando um conector existente para o identificador da outra: desde a issue #52 a web nem
+    // altera tipo e identificador (grant por coluna); o trigger continua valendo para quem puder.
+    await expect(comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET tipo = 'MICROSOFT', identificador_externo = $1 WHERE id = $2", [id, conectorB]))).rejects.toThrow(/não autorizado|permission denied/);
   });
 
   it("a configuração que decide o ambiente lido também é conferida (Google e Azure DevOps)", async () => {
-    // Google: o administrador delegado (sub do token) não sai do domínio autorizado.
+    // Google: o administrador delegado (sub do token) não sai do domínio autorizado. A web não altera
+    // a configuração depois do cadastro (grant por coluna, issue #52); no cadastro, o trigger confere.
     await expect(
       comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET configuracao = $1 WHERE id = $2", [{ adminDelegado: "admin@outro-cliente.test" }, conectorB])),
-    ).rejects.toThrow(/fora do domínio autorizado/);
-    await expect(comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET configuracao = '{}' WHERE id = $1", [conectorB]))).rejects.toThrow(/fora do domínio autorizado/);
+    ).rejects.toThrow(/fora do domínio autorizado|permission denied/);
+    const dominioB2 = `cust-b2-${randomUUID().slice(0, 8)}`;
+    await dona.query("INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por) VALUES ($1, 'GOOGLE', $2, 'testes')", [orgB, dominioB2]);
+    for (const configuracao of [{ adminDelegado: "admin@outro-cliente.test" }, {}]) {
+      await expect(
+        comContexto({ org: orgB }, (c) => c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo, configuracao) VALUES ($1, 'GOOGLE', 'x', $2, $3)", [orgB, dominioB2, configuracao])),
+      ).rejects.toThrow(/fora do domínio autorizado/);
+    }
     // Azure DevOps: o tenant do token precisa estar autorizado como MICROSOFT para a organização.
     const orgDevOps = `devops-b-${randomUUID().slice(0, 8)}`;
     await dona.query("INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por) VALUES ($1, 'AZURE_DEVOPS', $2, 'testes')", [orgB, orgDevOps]);
@@ -240,13 +256,13 @@ describe("log de auditoria", () => {
     );
 
   it("o banco define sequência e hash, ignorando o que a aplicação mandou", async () => {
-    const r = await registrar(orgA, "TESTE_INICIAL");
+    const r = await registrar(orgA, "RETENCAO_ALTERADA");
     expect(Number(r.rows[0].seq)).toBeLessThan(999);
     expect((r.rows[0].hash as Buffer).length).toBe(32);
   });
 
   it("mantém a cadeia íntegra sob inserções concorrentes", async () => {
-    await Promise.all(Array.from({ length: 20 }, (_, i) => registrar(orgA, "CONCORRENTE", { i })));
+    await Promise.all(Array.from({ length: 20 }, (_, i) => registrar(orgA, "TIMELINE_CONSULTADA", { i })));
     await comContexto({ org: orgA }, async (c) => {
       const seqs = (await c.query("SELECT seq FROM registro_auditoria ORDER BY seq")).rows.map((r) => Number(r.seq));
       expect(seqs).toEqual(Array.from({ length: seqs.length }, (_, i) => i + 1));

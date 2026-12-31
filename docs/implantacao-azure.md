@@ -48,7 +48,8 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 
 | Segredo no Key Vault | Variável na aplicação | Origem |
 | --- | --- | --- |
-| `database-url` | `DATABASE_URL` | Montada com `GW_PG_APP_SENHA` e `sslmode=require` (o driver `pg` verifica o certificado nesse modo) |
+| `database-url` | `DATABASE_URL` da web | Montada com `GW_PG_APP_SENHA` (role `governorweb_app`) e `sslmode=require` (o driver `pg` verifica o certificado nesse modo) |
+| `database-url-coletor` | `DATABASE_URL` do coletor | Montada com `GW_PG_COLETOR_SENHA` (role `governorweb_coletor`, issue #52). Só com coletor |
 | `nextauth-secret` | `NEXTAUTH_SECRET` | `openssl rand -base64 48` |
 | `totp-encryption-key` | `TOTP_ENCRYPTION_KEY` | `openssl rand -hex 32` |
 | `entra-client-id` / `entra-tenant-id` / `entra-client-secret` | `ENTRA_*` | App registration de login |
@@ -57,12 +58,13 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 
 | Segredo | Web | Coletor |
 | --- | :---: | :---: |
-| `database-url` | ✓ | ✓ |
+| `database-url` | ✓ | — |
+| `database-url-coletor` | — | ✓ |
 | `nextauth-secret`, `totp-encryption-key`, `entra-*` | ✓ | — |
 | `gw-ms-client-id`, `gw-ms-cert-pem`, `gw-ms-key-pem` | — | ✓ |
 | `gw-google-sa-email` e, só sem federação, `gw-google-sa-key-pem` | — | ✓ |
 
-A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
+A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, se a web alcançar a conexão do coletor ou o coletor a da web (regra 9), ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
 
 O script de implantação precisa do `jq` (já vem no Cloud Shell). Antes e depois de gravar os segredos, ele remove da web qualquer acesso ao cofre inteiro e, no fim, aborta se a web tiver papel de dados do Key Vault fora dos próprios segredos, inclusive herdado do resource group ou da assinatura (esses ele não apaga: mostra quais são para você remover). Ao desligar o coletor, os segredos `gw-*` e as atribuições do coletor continuam no cofre (o deploy incremental não apaga); a web nunca os lê, mas apague-os se o coletor não voltar.
 
@@ -81,6 +83,7 @@ export GW_IMAGEM_MIGRACAO='<acr>.azurecr.io/governorweb-migracao@sha256:...'
 export GW_ACR=<acr>
 export GW_IPS_PERMITIDOS='203.0.113.10/32'      # CIDR IPv4 que podem abrir o painel, separados por vírgula
 export GW_PG_ADMIN_SENHA='...'  GW_PG_DONA_SENHA='...'  GW_PG_APP_SENHA='...'
+export GW_PG_COLETOR_SENHA='...'                  # obrigatória com coletor; diferente da GW_PG_APP_SENHA
 export GW_NEXTAUTH_SECRET='...' GW_TOTP_CHAVE='...'
 export GW_ENTRA_CLIENT_ID='...' GW_ENTRA_TENANT_ID='...' GW_ENTRA_CLIENT_SECRET='...'
 
@@ -138,6 +141,18 @@ Durante a etapa 2, a versão anterior continua no ar sobre o esquema novo. Por i
 
 Para um deploy sem migração, deixe `GW_IMAGEM_MIGRACAO` vazio.
 
+### Atualizando da v0.2.0-alpha.8 ou anterior (role própria do coletor)
+
+A v0.2.0-alpha.9 separa a role do banco do coletor (`governorweb_coletor`) da role da web. Defina `GW_PG_COLETOR_SENHA` (diferente da `GW_PG_APP_SENHA`) e rode o script como sempre. O que acontece:
+
+1. **Base e segredos:** grava `database-url-coletor` e dá ao coletor a leitura dela.
+2. **Migração:** `00-roles.sql` cria a role do coletor com a senha nova, e a migração tira da web a escrita dos dados coletados e as funções do coletor. Se a role não existir, a migração falha de propósito, antes de mudar qualquer coisa.
+3. **Aplicação:** o coletor sobe com a conexão nova. Se ele subir com a role da web (por exemplo, com a variável antiga no `.env.coletor` local), recusa partir e diz o motivo no log. Só então o script remove a leitura antiga que o coletor tinha da `database-url` da web e confere que o coletor não tem acesso a nenhum segredo fora dos dele.
+
+Sem `GW_PG_COLETOR_SENHA`, a migração não mexe na role do coletor (um deploy da variante Web App não derruba um coletor que já existe). Para desligar o login do coletor de propósito, rode o `00-roles.sql` com `-v coletor_password=` (vazio). Não pule a migração (`GW_IMAGEM_MIGRACAO` vazio) ao trocar para a imagem do coletor da alpha.9: sem a role, o coletor fica reiniciando.
+
+Entre as etapas 2 e 3, o coletor antigo ainda usa a role da web e as coletas falham por falta de permissão até a revisão nova subir (alguns minutos). Coleta que falhar nessa janela pode ser pedida de novo pelo painel.
+
 ## 5. Saída de rede e coletores
 
 O NAT Gateway dá um IP de saída fixo (saída `ipSaida`) à aplicação, nos dois caminhos, ao coletor e à migração. O coletor só existe na variante Container Apps; no caminho Web App, rode o coletor fora (ex.: `docker compose --profile coletor`). Ele serve para liberar o GovernorWeb em listas de IP de quem for monitorado.
@@ -170,6 +185,8 @@ Com o coletor, o deploy cria uma conta de armazenamento só para a âncora da ca
 Para receber os alertas por e-mail, defina `GW_EMAIL_ALERTAS` antes do deploy. Sem ele, os alertas aparecem só no portal (Monitor → Alertas).
 
 A cada hora, o coletor lê os registros novos de cada organização até o fim, recalcula a cadeia desde a última âncora (sem usar função do banco para saber onde ela termina) e escreve a cabeça no log (sequência e hash, nunca o conteúdo). Quando a cabeça muda, grava `<organização>/<sequência>-<hash>.json` no Blob. Na partida, lê todas as âncoras do Blob e confere cada uma contra a cadeia antes de seguir. A tela **Configurações** mostra a última âncora e avisa quando há registros sem âncora há mais de 3 horas ou quando a trilha não bate com ela.
+
+**Testemunha na web (v0.2.0-alpha.9).** O mesmo cartão traz uma conferência que não passa pelo coletor: a identidade da web tem *Storage Blob Data Reader* só no container `ancora-auditoria`, lista as âncoras da organização (todas as versões) e recalcula a cadeia em Node a partir dos registros brutos. Ela liga junto com `GW_ANCORA_BLOB_ATIVA` (antes disso o container está vazio e a tela mostra "sem armazenamento externo"). O resultado fica em cache por 10 minutos por organização (1 minuto quando a leitura falha), com uma conferência por organização de cada vez, prazo total de 8 segundos, teto de 50 mil blobs (acima disso, "não confere: volume anormal") e de 500 mil registros (acima disso, a conferência fica para `npm run auditoria:verificar`). O cartão é renderizado à parte e não segura o resto da tela. "Não confere" lista o motivo (âncora com outro hash, sequência que sumiu, registro alterado, sobrescrita ou exclusão no Blob, registros sem âncora há mais de 3 horas); "não foi possível conferir" é falha de leitura, não prova de adulteração. A web recebe só a URL do container e o client ID da própria identidade (`GW_ANCORA_BLOB_URL`, `GW_AZURE_CLIENT_ID`); a configuração de gravação continua só no coletor, e o CI recusa o template que dê à web gravação no Blob ou a identidade do coletor (regra 8).
 
 **Ordem do primeiro deploy.** Cada versão de blob herda a política de imutabilidade vigente quando é criada, e a política nasce desbloqueada. Por isso o coletor só grava no Blob depois do bloqueio:
 

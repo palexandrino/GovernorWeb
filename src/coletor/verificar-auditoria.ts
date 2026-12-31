@@ -10,7 +10,8 @@
  * o endpoint privado do Blob:
  *   az containerapp exec -n <prefixo>-coletor --command "node_modules/.bin/tsx --conditions=react-server src/coletor/verificar-auditoria.ts --blob"
  *
- * Lê o banco com DATABASE_URL (role da aplicação basta: só leitura, organização por organização).
+ * Lê o banco com DATABASE_URL, que precisa ser a do coletor (role governorweb_coletor, issue #52):
+ * a lista de organizações vem de auditoria_cabecas(), função só do coletor. Só leitura.
  *
  * A cadeia é recalculada aqui, sem função do schema da aplicação (ver src/lib/ancora/cadeia.ts).
  * --atraso-max-horas <n>: registros sem âncora externa por mais que isso são falha (padrão 3).
@@ -27,6 +28,7 @@ import { parseArgs } from "node:util";
 import { Client } from "pg";
 import { z } from "zod";
 import { extrairAncoras, type DocumentoAncora } from "@/lib/ancora/documento";
+import { conferirRoleColetor } from "@/lib/db/papeis";
 import { ATRASO_MAXIMO_PADRAO_MS, verificarAncoras, type LeitorCadeia } from "@/lib/ancora/verificar";
 import { lerAncorasDoBlob } from "@/lib/ancora/destinos";
 import { SQL_TIPO_TABELA, sqlConfigurarSessao, sqlLinhas, type LinhaAuditoria } from "@/lib/ancora/cadeia";
@@ -81,6 +83,7 @@ async function principal(): Promise<number> {
 
   const cliente = new Client({ connectionString: process.env.DATABASE_URL, options: "-c TimeZone=UTC" });
   await cliente.connect();
+  conferirRoleColetor((await cliente.query<{ r: string }>("SELECT current_user::text AS r")).rows[0]?.r ?? "");
   try {
     const leitor: LeitorCadeia = {
       async tipoTabela() {

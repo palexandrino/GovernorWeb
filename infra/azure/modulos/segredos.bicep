@@ -5,7 +5,8 @@
 // Os valores chegam como parâmetros seguros: não ficam no template nem no histórico do deploy.
 //
 // Acesso por segredo (ameaça T30): a identidade da web lê só os segredos da web e a do
-// coletor lê só os do coletor. As chaves dos tenants monitorados nunca chegam à web.
+// coletor lê só os do coletor. As chaves dos tenants monitorados nunca chegam à web, e cada
+// processo tem a própria conexão com o banco (roles governorweb_app e governorweb_coletor, issue #52).
 
 param cofreNome string
 param postgresHost string
@@ -18,6 +19,10 @@ param coletorPrincipalId string = ''
 
 @secure()
 param senhaApp string
+
+@secure()
+@description('Senha da role governorweb_coletor. Obrigatória com coletor.')
+param senhaColetor string = ''
 
 @secure()
 param nextauthSecret string
@@ -64,6 +69,9 @@ var comGoogleChave = comGoogle && empty(googleWifAudience)
 // condições dos segredos abaixo, então o ARM sempre as avalia).
 var validacaoMicrosoft = comMicrosoft && (empty(msCertPem) || empty(msKeyPem))
   ? fail('Com msClientId, informe também msCertPem e msKeyPem.')
+  : true
+var validacaoColetor = comColetor && empty(senhaColetor)
+  ? fail('Com coletor, informe senhaColetor (GW_PG_COLETOR_SENHA): o coletor tem role própria no banco.')
   : true
 var validacaoGoogle = comGoogleChave && empty(googleSaKeyPem)
   ? fail('Com googleSaEmail, informe googleWifAudience (federação, recomendado) ou googleSaKeyPem.')
@@ -116,6 +124,15 @@ resource segredoEntraSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
 
 // ─── Segredos do coletor ─────────────────────────────────────────────────────
 
+resource databaseUrlColetor 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comColetor && validacaoColetor) {
+  parent: cofre
+  name: 'database-url-coletor'
+  properties: {
+    value: 'postgresql://governorweb_coletor:${uriComponent(senhaColetor)}@${postgresHost}:5432/governorweb?sslmode=require'
+    contentType: 'text/plain'
+  }
+}
+
 resource segredoMsClientId 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comMicrosoft && validacaoMicrosoft) {
   parent: cofre
   name: 'gw-ms-client-id'
@@ -159,9 +176,10 @@ var segredosWeb = [
   'entra-client-secret'
 ]
 
-// O coletor usa a mesma role de banco da web (governorweb_app, com RLS), e nada do login do painel.
+// O coletor tem a própria role de banco (governorweb_coletor, com RLS) e nada do login do painel.
+// Nunca a database-url da web: o verificador de infraestrutura confere (regra 9).
 var segredosColetor = concat(
-  comColetor ? ['database-url'] : [],
+  comColetor ? ['database-url-coletor'] : [],
   comMicrosoft ? ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'] : [],
   comGoogle ? ['gw-google-sa-email'] : [],
   comGoogleChave ? ['gw-google-sa-key-pem'] : []
@@ -203,7 +221,7 @@ resource acessoColetor 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
       principalType: 'ServicePrincipal'
       roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
     }
-    dependsOn: [databaseUrl, segredoMsClientId, segredoMsCert, segredoMsKey, segredoGoogleEmail, segredoGoogleKey]
+    dependsOn: [databaseUrlColetor, segredoMsClientId, segredoMsCert, segredoMsKey, segredoGoogleEmail, segredoGoogleKey]
   }
 ]
 
