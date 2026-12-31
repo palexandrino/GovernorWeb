@@ -12,13 +12,17 @@ import { config } from "dotenv";
 config({ path: process.env.GW_ENV_FILE ?? ".env.coletor", quiet: true });
 config({ quiet: true });
 import { hostname } from "node:os";
-import { agendarColetasVencidas, aplicarRetencaoColetas, aplicarRetencaoGeral, registrarHeartbeat, reivindicarColeta, roleDoBanco } from "@/lib/db/prisma";
+import { agendarColetasVencidas, aplicarRetencaoColetas, aplicarRetencaoGeral, comOrganizacaoDoColetor, organizacoesComAlertaPendente, registrarHeartbeat, reivindicarColeta, roleDoBanco } from "@/lib/db/prisma";
 import { HEARTBEAT_MS } from "@/lib/coleta/operacao";
 import { executarColeta } from "@/lib/coleta/executar";
 import { Ancorador } from "@/lib/ancora/exportar";
 import { destinosDoAmbiente, ErroAncora, lerAncorasDoBlob } from "@/lib/ancora/destinos";
 import { log } from "@/lib/log";
 import { conferirRoleColetor, ErroRoleColetor } from "@/lib/db/papeis";
+import { ErroConfigAlertas, lerConfigAlertas, type ConfigAlertas } from "@/lib/alertas/config";
+import { entregarAlertas } from "@/lib/alertas/entregar";
+import { criarClienteWebhook } from "@/lib/alertas/webhook";
+import { fetchSomenteLeitura } from "@/lib/coleta/http-somente-leitura";
 
 const INTERVALO_MS = Math.max(Number(process.env.GW_COLETOR_INTERVALO_MS ?? 15_000), 2_000);
 // Retenção da timeline (LGPD) em todas as organizações, mesmo sem coleta nova.
@@ -32,6 +36,9 @@ let ultimaAncora = 0;
 let ancorador: Ancorador | null = null;
 let ultimaRetencao = 0;
 let ultimoAgendamento = 0;
+let ultimaEntrega = 0;
+// Entrega de alertas pendentes fora da coleta (padrão 1 minuto).
+const ENTREGA_MS = 60_000;
 let ultimoHeartbeat = 0;
 // Identifica a instância (host e processo); a tela nunca mostra esse nome.
 const INSTANCIA = `${hostname()}:${process.pid}`.slice(0, 120);
@@ -56,6 +63,27 @@ async function retencaoSeVencida() {
     log.info("retenção aplicada", { eventosApagados: apagados, coletasApagadas });
   } catch (erro) {
     log.erro("falha na retenção", { erro: erro instanceof Error ? erro.name : "desconhecido" });
+  }
+}
+
+type AlertasDoColetor = { config: ConfigAlertas; enviar: ReturnType<typeof criarClienteWebhook> } | null;
+
+/**
+ * Entrega dos alertas pendentes de todas as organizações, independente de coleta: uma coleta que
+ * falha (credencial revogada pelo atacante, por exemplo) ou um agendamento de 24 h não seguram o
+ * alerta nem a nova tentativa.
+ */
+async function entregaSeVencida(alertas: AlertasDoColetor) {
+  if (!alertas || Date.now() - ultimaEntrega < ENTREGA_MS) return;
+  ultimaEntrega = Date.now();
+  try {
+    for (const organizacaoId of await organizacoesComAlertaPendente()) {
+      const r = await entregarAlertas((fn) => comOrganizacaoDoColetor(organizacaoId, fn), organizacaoId, alertas.config, alertas.enviar);
+      if (r.enviados || r.falhas) log.info("alertas entregues", { organizacaoId, ...r });
+      if (encerrar) break;
+    }
+  } catch (erro) {
+    log.erro("falha na entrega de alertas", { erro: erro instanceof Error ? erro.name : "desconhecido" });
   }
 }
 
@@ -108,7 +136,19 @@ async function principal() {
   const destinosAncora = destinosDoAmbiente();
   ancorador = new Ancorador(destinosAncora);
   await carregarUltimasAncoras(ancorador);
-  log.info("coletor iniciado", { intervaloMs: INTERVALO_MS, destinosAncora: destinosAncora.map((d) => d.nome) });
+  // Alertas (opcional). Configuração inválida derruba a partida, como a da âncora.
+  const configAlertas = lerConfigAlertas();
+  const deps = {
+    fetchImpl: fetchSomenteLeitura,
+    agora: () => new Date(),
+    alertas: configAlertas ? { config: configAlertas, enviar: criarClienteWebhook(configAlertas) } : null,
+  };
+  log.info("coletor iniciado", {
+    intervaloMs: INTERVALO_MS,
+    destinosAncora: destinosAncora.map((d) => d.nome),
+    // Só o host do webhook vai para o log (o caminho pode carregar token).
+    alertas: configAlertas ? { host: configAlertas.url.host, assinatura: configAlertas.segredo !== null, severidadeMinima: configAlertas.severidadeMinima } : "desligados",
+  });
   // Heartbeat independente do laço: uma coleta longa não deixa o painel achar que o coletor parou.
   void heartbeatSeVencido();
   setInterval(() => void heartbeatSeVencido(), HEARTBEAT_MS / 2).unref();
@@ -116,10 +156,11 @@ async function principal() {
     await retencaoSeVencida();
     await agendamentoSeVencido();
     await ancoraSeVencida();
+    await entregaSeVencida(deps.alertas);
     try {
       const coleta = await reivindicarColeta();
       if (coleta) {
-        await executarColeta(coleta);
+        await executarColeta(coleta, deps);
         continue;
       }
     } catch (erro) {
@@ -131,6 +172,6 @@ async function principal() {
 }
 
 principal().catch((erro) => {
-  log.erro("coletor não iniciou", { erro: erro instanceof Error ? erro.name : "desconhecido", ...(erro instanceof ErroAncora || erro instanceof ErroRoleColetor ? { motivo: erro.message } : {}) });
+  log.erro("coletor não iniciou", { erro: erro instanceof Error ? erro.name : "desconhecido", ...(erro instanceof ErroAncora || erro instanceof ErroRoleColetor || erro instanceof ErroConfigAlertas ? { motivo: erro.message } : {}) });
   process.exit(1);
 });

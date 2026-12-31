@@ -52,6 +52,13 @@ const MUTACOES = [
   ["coletor recebe segredo do login do painel", (t) => {
     t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), createArray('nextauth-secret'))]";
   }],
+  ["web recebe a URL do webhook de alertas", (t) => {
+    const m = moduloSegredos(t);
+    m.variables.segredosWeb = [...m.variables.segredosWeb, "gw-alerta-webhook-url"];
+  }],
+  ["coletor recebe segredo fora da allowlist ao lado do webhook", (t) => {
+    t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), if(variables('comAlerta'), createArray('gw-alerta-webhook-url', 'totp-encryption-key'), createArray()))]";
+  }],
   ["chave do Google vai para o coletor mesmo com federação", (t) => {
     t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), createArray('gw-google-sa-email', 'gw-google-sa-key-pem'))]";
   }],

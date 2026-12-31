@@ -63,6 +63,7 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 | `nextauth-secret`, `totp-encryption-key`, `entra-*` | ✓ | — |
 | `gw-ms-client-id`, `gw-ms-cert-pem`, `gw-ms-key-pem` | — | ✓ |
 | `gw-google-sa-email` e, só sem federação, `gw-google-sa-key-pem` | — | ✓ |
+| `gw-alerta-webhook-url` e, com assinatura, `gw-alerta-webhook-segredo` (opcionais) | — | ✓ |
 
 A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, se a web alcançar a conexão do coletor ou o coletor a da web (regra 9), ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
 
@@ -220,7 +221,21 @@ npm run auditoria:verificar -- --ancoras ancoras.json
 
 Remover o resource group exige tirar a trava `*-nao-apagar` da conta da âncora. Com a política bloqueada, a conta só sai depois que todas as âncoras passarem da retenção.
 
-## 7. Remover e recriar
+## 7. Alertas por webhook
+
+Opcionais. Defina antes do script, como as demais variáveis:
+
+```bash
+export GW_ALERTA_WEBHOOK_URL="https://receptor.exemplo.com/governorweb"   # só https://
+export GW_ALERTA_WEBHOOK_SEGREDO="$(openssl rand -hex 32)"                # guarde para o receptor
+export GW_ALERTA_SEVERIDADE_MINIMA="ALTA"                                 # BAIXA, MEDIA, ALTA ou CRITICA
+```
+
+A URL e o segredo vão para o Key Vault (`gw-alerta-webhook-url` e `gw-alerta-webhook-segredo`) e só o coletor os lê. O template falha se a URL não começar com `https://`, e o verificador de infra recusa o template que entregue esses segredos à web. `GW_URL_PUBLICA` é preenchida com o FQDN da web, para o link do alerta. Sem `GW_ALERTA_WEBHOOK_URL`, os alertas ficam desligados. Para desligar depois, rode o script sem a variável; o segredo antigo continua no cofre (o deploy incremental não apaga), então apague-o.
+
+Formato do corpo, assinatura e como conferir no receptor: [alertas.md](alertas.md). Sem egress controlado (exceção E3), o coletor alcança o host do webhook como qualquer outro; ao fechar a saída, inclua esse host.
+
+## 8. Remover e recriar
 
 O Key Vault tem purge protection e nome fixo, derivado do prefixo e do resource group. Se você apagar o resource group e recriar com o mesmo prefixo em até 90 dias, o nome colide com o cofre em soft delete, que não pode ser expurgado. Há duas saídas:
 

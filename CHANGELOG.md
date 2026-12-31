@@ -6,6 +6,38 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0-alpha.2] - 2026-12-31 — mudanças entre coletas e alertas por webhook (Fase 1c)
+
+### Adicionado
+- **Mudanças entre coletas (drift, M8):** a cada coleta, o coletor compara o snapshot novo com o anterior do mesmo conector, dentro da transação da coleta, e registra role privilegiada concedida ou removida, MFA removido, conta reativada, conta criada e credencial nova em aplicativo. A primeira coleta é a linha de base. Documentação em `docs/mudancas.md`.
+- Cuidados contra falso alarme: MFA só comparado quando conhecido nos dois lados, coleta sem nenhuma role não vira remoção em massa, ativação do PIM (com a elegibilidade mantida) não é concessão, e no máximo 1000 mudanças por coleta, priorizadas por severidade.
+- **Tela de Mudanças** com filtro por tipo e período (7, 30 ou 90 dias), card na Pessoa 360 e na visão geral.
+- **Alertas por webhook (M14):** detecções e mudanças com severidade igual ou maior que a mínima (padrão ALTA) vão para um endereço HTTPS do cliente (Teams, Slack, n8n, receptor próprio). Fila na mesma transação da coleta (outbox), envio depois do commit, novas tentativas em 5, 10, 20 e 40 minutos e até 5 tentativas. Situação da fila em Configurações. Documentação em `docs/alertas.md`, com o código para conferir a assinatura no receptor.
+- Métrica nova no catálogo da ponte com o GRCWeb: `identity.privileged_role_grants_30d` (ISO 27001 A.8.2, CIS 5.4, PCI DSS 7.2.2). O catálogo vai a 18 métricas, na mesma versão (só acréscimo).
+- Bicep: segredos opcionais `gw-alerta-webhook-url` e `gw-alerta-webhook-segredo` no Key Vault, só para o coletor; `GW_URL_PUBLICA` preenchida com o FQDN da web. Seção 7 em `docs/implantacao-azure.md`.
+- Demonstração com uma segunda coleta do Entra (role concedida, MFA removido, conta reativada, credencial nova e role removida) e a fila de alertas. Print novo (19) e os demais refeitos com o menu novo.
+
+### Corrigido
+- O registro das detecções devolvia só uma quando o mesmo evento disparava duas regras (o login que fecha a força bruta e também é viagem impossível). Agora devolve as duas, e as duas viram alerta.
+
+### Segurança
+- Corpo do alerta sem dado pessoal: categoria, severidade e link para a tela, onde valem login, MFA e permissão de timeline. Login, nome, IP e país nunca saem.
+- URL e segredo do webhook só no ambiente do coletor (Key Vault no Azure), validados na partida (`https://`, sem credencial na URL, segredo com 32 caracteres ou mais). No log de partida vai só o host. O verificador de infra recusa o template que entregue esses segredos à web (2 mutações novas, 55 no total).
+- Cliente HTTP próprio dos alertas: destino fixo, só POST, sem seguir redirecionamento, limite de 10 segundos, corpo da resposta descartado. Assinatura HMAC-SHA256 de `timestamp.corpo`. Exceção E9 registrada (o webhook não é tenant monitorado; os tenants continuam só leitura).
+- Tabelas `mudanca` e `alerta_saida` com RLS (FORCE): o coletor só insere mudanças (com o id gerado por ele, grant por coluna) e não as lê; a web só lê; ninguém altera uma mudança. A retenção da timeline apaga as mudanças antigas e os alertas somem com 90 dias.
+- ESLint proíbe `fetch` direto em `src/lib/alertas`, `src/lib/drift` e `src/lib/deteccao`.
+- Ameaça T45 no modelo de ameaças.
+- **Revisão de segurança independente antes da publicação.** Não achou nada de severidade alta: RLS, grants, retenção, HMAC e o corpo sem dado pessoal resistiram às tentativas de abuso nas três roles. Os achados foram corrigidos:
+  - O alerta só saía, e só era retentado, no fim de outra coleta bem-sucedida da organização. Uma coleta que passasse a falhar (credencial revogada pelo atacante) deixava o alerta parado. Agora o coletor entrega a cada minuto, independente de coleta, com uma função do banco que só devolve os ids das organizações com pendência.
+  - Atribuição ativa permanente dada a quem já era elegível passava como ativação do PIM. Agora o conector do Entra lê quais atribuições são ativações (`roleAssignmentScheduleInstances`, mesma permissão) e só essas são ignoradas.
+  - Uma fonte de roles que falhava (elegíveis do PIM, atribuições do Google) gerava remoções em massa e, na volta, concessões de severidade alta em massa. Agora o conector informa o que não leu, a gravação mantém as roles dessa fonte e o drift não as compara. O Super Admin do Google passou a ser a mesma role pelo id ou pelo `isAdmin`.
+  - As roles do DevOps herdadas de grupo do Entra viravam "removida" a cada coleta e nunca "concedida". Agora são comparadas antes e depois da derivação.
+  - O primeiro tipo de aplicativo lido marcava todas as credenciais como novas. Agora é linha de base daquele tipo.
+  - Detalhes com caracteres de vários bytes podiam passar do limite do banco e travar o conector. Agora são encolhidos antes de gravar, e a chave da mudança usa o hash da referência.
+  - Dois coletores podiam enviar o mesmo alerta. Agora a entrega reivindica com `FOR UPDATE SKIP LOCKED` e reserva; a garantia documentada é "pelo menos uma vez", com o id para deduplicar.
+  - Um receptor que não respondia segurava o laço do coletor por minutos. Agora há orçamento de 30 segundos por rodada, parada no primeiro tempo esgotado e os mais graves saem primeiro.
+  - Limite documentado: um webhook por implantação, para todas as organizações.
+
 ## [0.3.0-alpha.1] - 2026-12-31 — detecções de ameaça e score de risco (Fase 1c)
 
 ### Adicionado

@@ -19,7 +19,9 @@ import { calcularRiscos } from "@/lib/risco/calcular";
 import { JANELA_DETECCOES_DIAS, RISCO_ZERO } from "@/lib/risco/score";
 import { MAPA_REGRAS_DETECCAO } from "@/lib/deteccao/regras";
 import { deteccoesRecentes } from "@/lib/deteccao/consulta";
-import { Evidencia, PainelRisco, SeloEstadoDeteccao } from "@/components/risco";
+import { mudancasDaPessoa } from "@/lib/drift/consulta";
+import { ROTULO_MUDANCA, type TipoMudanca } from "@/lib/drift/calcular";
+import { DetalhesMudanca, Evidencia, PainelRisco, SeloEstadoDeteccao } from "@/components/risco";
 
 export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
 
@@ -27,6 +29,8 @@ const POR_PAGINA = 100;
 const ROTULO_FONTE: Record<string, string> = { ENTRA_LOGIN: "Login Entra", ENTRA_AUDITORIA: "Auditoria Entra", GOOGLE_LOGIN: "Login Google", GOOGLE_ADMIN: "Console Google", DEVOPS_AUDITORIA: "Auditoria DevOps" };
 const MAPA_FONTE = new Map(Object.entries(ROTULO_FONTE));
 const MAPA_REGRAS = new Map(Object.entries(REGRAS));
+
+const MAPA_ROTULO_MUDANCA = new Map(Object.entries(ROTULO_MUDANCA) as [TipoMudanca, string][]);
 
 export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
   const sessao = await exigirSessao();
@@ -60,6 +64,8 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
     let eventos: Awaited<ReturnType<typeof tx.evento.findMany>> = [];
     // Detecções: mesma regra de acesso da timeline (a RLS devolve vazio para quem não pode).
     const deteccoes = podeTimeline && pessoa.contas.length ? await deteccoesRecentes(tx, pessoa.contas.map((c) => c.id)) : [];
+    // Mudanças (drift) são postura: aparecem para qualquer membro.
+    const mudancas = pessoa.contas.length ? await mudancasDaPessoa(tx, pessoa.contas.map((c) => c.id)) : [];
     if (podeTimeline && pessoa.contas.length) {
       eventos = await tx.evento.findMany({
         where: whereTimeline(f, pessoa.contas),
@@ -75,10 +81,10 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
         detalhes: { eventos: eventos.length, deteccoes: deteccoes.length, ...resumoFiltro(f), pagina: f.antes ? "seguinte" : "primeira" },
       });
     }
-    return { pessoa, podeTimeline, eventos, risco, deteccoes };
+    return { pessoa, podeTimeline, eventos, risco, deteccoes, mudancas };
   });
   if (!dados) notFound();
-  const { pessoa, podeTimeline, eventos, risco, deteccoes } = dados;
+  const { pessoa, podeTimeline, eventos, risco, deteccoes, mudancas } = dados;
 
   const ativas = pessoa.contas.filter((c) => !c.removidaEm);
   const papeis = ativas.flatMap((c) => c.papeis.map((p) => ({ ...p, fonte: c.conector.nome })));
@@ -145,6 +151,26 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
           )}
         </Cartao>
       </div>
+
+      {mudancas.length ? (
+        <Cartao titulo="Mudanças (90 dias)" acao={<Link href="/mudancas?dias=90" className="text-[11px] text-slate-500 hover:text-marca-400">Todas →</Link>}>
+          <ul className="space-y-2">
+            {mudancas.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-800 p-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-slate-100">{m.titulo}</p>
+                  <p className="text-xs text-slate-500">{dataHora(m.detectadaEm)} · {m.conector.nome}</p>
+                  <DetalhesMudanca detalhes={m.detalhes} />
+                </div>
+                <span className="flex gap-1">
+                  <Selo>{MAPA_ROTULO_MUDANCA.get(m.tipo as TipoMudanca) ?? m.tipo}</Selo>
+                  <SeloSeveridade valor={m.severidade} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Cartao>
+      ) : null}
 
       {pessoa.constatacoes.length ? (
         <Cartao titulo="Constatações abertas">

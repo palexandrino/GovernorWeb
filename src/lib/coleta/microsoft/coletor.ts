@@ -485,16 +485,37 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
     "/v1.0/roleManagement/directory/roleAssignments?$select=principalId,roleDefinitionId,directoryScopeId",
     "atribuições de roles",
   );
+  let elegiveisLidas = false;
   const elegiveis = await opcional(
     avisos,
     "roles elegíveis (PIM)",
-    () =>
-      graph.listar<{ principalId: string; roleDefinitionId: string; directoryScopeId?: string; scheduleInfo?: { expiration?: { endDateTime?: string } } }>(
+    async () => {
+      const r = await graph.listar<{ principalId: string; roleDefinitionId: string; directoryScopeId?: string; scheduleInfo?: { expiration?: { endDateTime?: string } } }>(
         "/v1.0/roleManagement/directory/roleEligibilitySchedules?$select=principalId,roleDefinitionId,directoryScopeId,scheduleInfo",
         "roles elegíveis",
-      ),
+      );
+      elegiveisLidas = true;
+      return r;
+    },
     [],
   );
+  // Quais atribuições ativas são ativação do PIM (e não concessão): o drift não trata cada
+  // ativação como role nova. Mesma permissão (RoleManagement.Read.Directory); sem P2, fica sem.
+  // Qualquer falha aqui só tira a informação (o drift usa a regra aproximada); não derruba a coleta.
+  let ativacoes: Set<string> | null = null;
+  try {
+    ativacoes = new Set(
+      (
+        await graph.listar<{ principalId: string; roleDefinitionId: string; directoryScopeId?: string }>(
+          "/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?$filter=assignmentType eq 'Activated'&$select=principalId,roleDefinitionId,directoryScopeId",
+          "ativações do PIM",
+        )
+      ).map((a) => `${a.principalId}|${papel(a.roleDefinitionId).id}|${texto(a.directoryScopeId, 500) ?? "/"}`),
+    );
+  } catch (erro) {
+    if (!(erro instanceof ErroPermissaoGraph) && !(erro instanceof ErroGraph)) throw erro;
+    avisos.push("ativações do PIM: indisponíveis no tenant (sem Entra ID P2 ou sem permissão)");
+  }
 
   const papeis: PapelColetado[] = [];
   const vistos = new Set<string>();
@@ -506,7 +527,16 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
     const chave = `${a.principalId}|${p.id}|${escopo}|${atribuicao}`;
     if (vistos.has(chave)) return;
     vistos.add(chave);
-    papeis.push({ contaIdExterno: a.principalId, papelIdExterno: p.id, papelNome: p.nome, escopo, atribuicao, privilegiado: p.privilegiado, terminaEm });
+    papeis.push({
+      contaIdExterno: a.principalId,
+      papelIdExterno: p.id,
+      papelNome: p.nome,
+      escopo,
+      atribuicao,
+      privilegiado: p.privilegiado,
+      terminaEm,
+      ...(atribuicao === "ATIVA" && ativacoes ? { ativacaoPim: ativacoes.has(`${a.principalId}|${p.id}|${escopo}`) } : {}),
+    });
   };
   ativas.forEach((a) => adicionarPapel(a, "ATIVA", null));
   elegiveis.forEach((e) => adicionarPapel(e, "ELEGIVEL", data(e.scheduleInfo?.expiration?.endDateTime)));
@@ -614,6 +644,7 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
     eventos,
     aplicativos: aplicativos?.itens,
     tiposAplicativoLidos: aplicativos?.lidos,
+    ...(elegiveisLidas ? {} : { atribuicoesNaoLidas: ["ELEGIVEL" as const] }),
     dispositivos: dispositivos?.itens,
     origensDispositivoLidas: dispositivos?.lidas,
     avisos,

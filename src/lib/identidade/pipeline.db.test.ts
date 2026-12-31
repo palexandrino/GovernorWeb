@@ -268,6 +268,58 @@ describe("fila de coleta e execução", () => {
     expect(r.auditoria).not.toBeNull();
   });
 
+  it("segunda coleta registra o drift (MFA removido), enfileira o alerta e entrega sem dado pessoal", async () => {
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+    const pega = await drenarAte(coletaId);
+    expect(pega).not.toBeNull();
+    // Mesma fonte da coleta anterior, mas o Diego saiu da verificação em duas etapas.
+    const rotaUsuarios = rotasGoogle["GET admin.googleapis.com/admin/directory/v1/users"] as { corpo: { users: Record<string, unknown>[] } };
+    const rotas = {
+      ...rotasGoogle,
+      "GET admin.googleapis.com/admin/directory/v1/users": { ...rotaUsuarios, corpo: { ...rotaUsuarios.corpo, users: rotaUsuarios.corpo.users.map((u) => (u.id === "g-diego" ? { ...u, isEnrolledIn2Sv: false } : u)) } },
+    };
+    const { fetchFalso } = criarFetchFalso(rotas);
+    const enviados: { corpo: string; id: string }[] = [];
+    const alertas = {
+      config: { url: new URL("https://alertas.exemplo.test/hook"), segredo: null, severidadeMinima: "ALTA" as const, urlPublica: "https://painel.exemplo.test" },
+      enviar: async (corpo: string, id: string) => {
+        enviados.push({ corpo, id });
+        return { ok: true, erro: null };
+      },
+    };
+    expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date(), alertas })).toBe("CONCLUIDA");
+
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      mudancas: await tx.mudanca.findMany({ where: { coletaId }, select: { id: true, tipo: true, severidade: true, conta: { select: { login: true } } } }),
+      alertas: await tx.alertaSaida.findMany({ where: { origem: "MUDANCA" }, select: { referenciaId: true, categoria: true, estado: true, tentativas: true } }),
+      coleta: await tx.coleta.findUnique({ where: { id: coletaId }, select: { resumo: true } }),
+    }));
+    expect(r.mudancas.map((m) => [m.tipo, m.severidade, m.conta?.login])).toEqual([["MFA_REMOVIDO", "ALTA", "diego.rocha@empresa-demo.com.br"]]);
+    expect(r.alertas).toEqual([{ referenciaId: r.mudancas[0]?.id, categoria: "MFA_REMOVIDO", estado: "ENVIADO", tentativas: 1 }]);
+    expect(r.coleta?.resumo).toMatchObject({ mudancas: 1, alertasEnfileirados: 1 });
+    expect(enviados).toHaveLength(1);
+    expect(enviados[0]?.corpo).toContain('"categoria":"MFA_REMOVIDO"');
+    expect(enviados[0]?.corpo).not.toMatch(/diego|empresa-demo/i);
+  });
+
+  it("roles do Google sem leitura (403) ficam como estavam e não viram mudança, nem na volta", async () => {
+    const coletar = async (rotas: typeof rotasGoogle) => {
+      const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+      const pega = await drenarAte(coletaId);
+      const { fetchFalso } = criarFetchFalso(rotas);
+      expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("CONCLUIDA");
+      return comOrganizacao(ctxAdmin(), async (tx) => ({
+        mudancas: await tx.mudanca.findMany({ where: { coletaId }, select: { tipo: true } }),
+        papeis: await tx.papelAtribuido.findMany({ where: { conta: { conectorId: conectorGoogle } }, select: { papelIdExterno: true, conta: { select: { idExterno: true } } } }),
+      }));
+    };
+    const sem = await coletar({ ...rotasGoogle, "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/roleassignments": { status: 403, corpo: { error: { code: 403 } } } });
+    expect(sem.mudancas.filter((m) => m.tipo.startsWith("PRIVILEGIO"))).toEqual([]);
+    expect(sem.papeis.filter((p) => p.conta.idExterno === "g-elisa").map((p) => p.papelIdExterno)).toEqual(["1"]);
+    const volta = await coletar(rotasGoogle);
+    expect(volta.mudancas.filter((m) => m.tipo.startsWith("PRIVILEGIO"))).toEqual([]);
+  });
+
   it("falha de token vira FALHOU com mensagem segura e conector em ERRO", async () => {
     const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
     const { fetchFalso } = criarFetchFalso({ "POST oauth2.googleapis.com/token": { status: 401, corpo: { error: "unauthorized_client", error_description: "detalhe interno do provedor" } } });

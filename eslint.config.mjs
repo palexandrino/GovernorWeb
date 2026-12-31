@@ -30,7 +30,7 @@ const eslintConfig = defineConfig([
   },
   {
     // Coletores só saem para a rede pelo cliente somente leitura.
-    files: ["src/lib/coleta/**/*.ts", "src/coletores/**/*.ts", "src/lib/ancora/**/*.ts", "src/lib/plataforma/**/*.ts"],
+    files: ["src/lib/coleta/**/*.ts", "src/coletores/**/*.ts", "src/lib/ancora/**/*.ts", "src/lib/plataforma/**/*.ts", "src/lib/alertas/**/*.ts", "src/lib/drift/**/*.ts", "src/lib/deteccao/**/*.ts"],
     ignores: ["src/lib/coleta/http-somente-leitura.ts", "**/*.test.ts"],
     rules: {
       "no-restricted-globals": ["error", { name: "fetch", message: "Use fetchSomenteLeitura (src/lib/coleta/http-somente-leitura.ts)." }],

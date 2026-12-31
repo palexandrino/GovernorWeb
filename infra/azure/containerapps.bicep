@@ -58,6 +58,18 @@ param googleSaKeyPem string = ''
 @description('Federação do Google sem chave (recomendado): //iam.googleapis.com/projects/NÚMERO/locations/global/workloadIdentityPools/POOL/providers/PROVEDOR.')
 param googleWifAudience string = ''
 
+@secure()
+@description('URL do webhook de alertas do coletor (opcional; https). Vai para o Key Vault, nunca para o banco.')
+param alertaWebhookUrl string = ''
+
+@secure()
+@description('Chave da assinatura HMAC-SHA256 dos alertas (opcional, recomendada; 32 caracteres ou mais).')
+param alertaWebhookSegredo string = ''
+
+@description('Severidade mínima para alertar.')
+@allowed(['BAIXA', 'MEDIA', 'ALTA', 'CRITICA'])
+param alertaSeveridadeMinima string = 'ALTA'
+
 @description('Application ID URI do app do Entra que o provedor do pool aceita como audiência (ex.: api://governorweb-google).')
 param googleWifRecursoEntra string = ''
 
@@ -187,8 +199,17 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
     googleSaEmail: googleSaEmail
     googleSaKeyPem: googleSaKeyPem
     googleWifAudience: googleWifAudience
+    alertaWebhookUrl: alertaWebhookUrl
+    alertaWebhookSegredo: alertaWebhookSegredo
   }
 }
+
+// Alertas: mesma regra do módulo segredos (calculada aqui para a lista do coletor).
+var validacaoAlerta = empty(alertaWebhookUrl) || startsWith(alertaWebhookUrl, 'https://')
+  ? true
+  : fail('alertaWebhookUrl precisa começar com https://.')
+var comAlerta = validacaoAlerta && !empty(alertaWebhookUrl)
+var comAlertaAssinatura = comAlerta && !empty(alertaWebhookSegredo)
 
 
 // Ambiente com workload profiles (perfil Consumption): aceita sub-rede delegada e NAT Gateway.
@@ -293,7 +314,9 @@ var segredosColetor = concat(
   ['database-url-coletor'],
   empty(msClientId) ? [] : ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'],
   empty(googleSaEmail) ? [] : ['gw-google-sa-email'],
-  empty(googleSaEmail) || !empty(googleWifAudience) ? [] : ['gw-google-sa-key-pem']
+  empty(googleSaEmail) || !empty(googleWifAudience) ? [] : ['gw-google-sa-key-pem'],
+  comAlerta ? ['gw-alerta-webhook-url'] : [],
+  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : []
 )
 var variavelDoSegredo = {
   'database-url-coletor': 'DATABASE_URL'
@@ -302,6 +325,8 @@ var variavelDoSegredo = {
   'gw-ms-key-pem': 'GW_MS_KEY_PEM'
   'gw-google-sa-email': 'GW_GOOGLE_SA_EMAIL'
   'gw-google-sa-key-pem': 'GW_GOOGLE_SA_KEY_PEM'
+  'gw-alerta-webhook-url': 'GW_ALERTA_WEBHOOK_URL'
+  'gw-alerta-webhook-segredo': 'GW_ALERTA_WEBHOOK_SEGREDO'
 }
 
 var envSegredosColetor = [for nome in segredosColetor: { name: variavelDoSegredo[nome], secretRef: nome }]
@@ -341,6 +366,9 @@ resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicac
             [
               { name: 'GW_AZURE_CLIENT_ID', value: identidadeColetor!.properties.clientId }
               { name: 'GW_ANCORA_DESTINOS', value: ancoraBlobAtiva ? 'log,blob' : 'log' }
+              { name: 'GW_ALERTA_SEVERIDADE_MINIMA', value: alertaSeveridadeMinima }
+              // Link dos alertas: o endereço público da web (o alerta não leva dado pessoal, só o link).
+              { name: 'GW_URL_PUBLICA', value: 'https://${web!.properties.configuration.ingress.fqdn}' }
               { name: 'GW_ANCORA_BLOB_URL', value: ancora!.outputs.urlContainer }
             ],
             // Federação do Google: valores públicos (não são segredos).

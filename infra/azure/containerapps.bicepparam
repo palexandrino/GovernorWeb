@@ -33,3 +33,7 @@ param googleSaKeyPem = readEnvironmentVariable('GW_GOOGLE_SA_KEY_PEM', '')
 // Federação sem chave (recomendado; ver docs/onboarding.md). Com ela, GW_GOOGLE_SA_KEY_PEM é ignorada.
 param googleWifAudience = readEnvironmentVariable('GW_GOOGLE_WIF_AUDIENCE', '')
 param googleWifRecursoEntra = readEnvironmentVariable('GW_GOOGLE_WIF_RECURSO_ENTRA', '')
+// Alertas por webhook (opcional; ver docs/alertas.md). A URL e a chave vão para o Key Vault.
+param alertaWebhookUrl = readEnvironmentVariable('GW_ALERTA_WEBHOOK_URL', '')
+param alertaWebhookSegredo = readEnvironmentVariable('GW_ALERTA_WEBHOOK_SEGREDO', '')
+param alertaSeveridadeMinima = readEnvironmentVariable('GW_ALERTA_SEVERIDADE_MINIMA', 'ALTA')

@@ -105,7 +105,7 @@ const citaBancoWeb = (texto) => /['"]database-url['"]/.test(texto);
 const citaBancoColetor = (texto) => /['"]database-url-coletor['"]/.test(texto);
 // Nomes permitidos em cada lista de acesso a segredos (regra 9). Cada item precisa ser literal.
 const NOMES_WEB = new Set(["database-url", "nextauth-secret", "totp-encryption-key", "entra-client-id", "entra-tenant-id", "entra-client-secret"]);
-const NOMES_COLETOR = new Set(["database-url-coletor", "gw-ms-client-id", "gw-ms-cert-pem", "gw-ms-key-pem", "gw-google-sa-email", "gw-google-sa-key-pem"]);
+const NOMES_COLETOR = new Set(["database-url-coletor", "gw-ms-client-id", "gw-ms-cert-pem", "gw-ms-key-pem", "gw-google-sa-email", "gw-google-sa-key-pem", "gw-alerta-webhook-url", "gw-alerta-webhook-segredo"]);
 
 /**
  * Confere uma lista de segredos por ESTRUTURA (lista de permissão, não de proibição):

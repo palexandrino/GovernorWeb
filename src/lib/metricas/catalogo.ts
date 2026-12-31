@@ -237,6 +237,19 @@ export const CATALOGO: readonly DefinicaoMetrica[] = [
     ],
   },
   {
+    codigo: "identity.privileged_role_grants_30d",
+    titulo: "Roles privilegiadas concedidas em 30 dias",
+    descricao: "Concessões de role privilegiada (ativa ou elegível) vistas entre uma coleta e a seguinte nos últimos 30 dias, em qualquer fonte. Pega a mudança mesmo quando a fonte não tem log de auditoria. Indicador para conferir com os pedidos de acesso aprovados.",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: null,
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.8.2" },
+      { norma: "CIS Controls v8.1", item: "5.4" },
+      { norma: "PCI DSS v4.0.1", item: "7.2.2" },
+    ],
+  },
+  {
     codigo: "platform.collection_coverage",
     titulo: "Cobertura de coleta",
     descricao: "Percentual de conectores ativos (os desativados ficam fora; os nunca coletados contam) com coleta concluída nas últimas 26 horas. Abaixo de 100%, as outras métricas podem estar desatualizadas para parte do ambiente.",
