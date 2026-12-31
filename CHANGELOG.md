@@ -6,7 +6,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
-## [0.2.0-alpha.9] - 2027-01-03 — role própria do coletor e testemunha da âncora
+## [0.2.0-alpha.9] - 2026-12-31 — role própria do coletor e testemunha da âncora
 
 ### Adicionado
 - **Role própria do coletor no banco** (`governorweb_coletor`, issue #52, ameaça T43). A web (`governorweb_app`) continua lendo os dados coletados, mas não grava mais pessoas, contas, grupos, papéis, licenças, aplicativos, credenciais, devices, eventos nem constatações; só fixa o vínculo conta → pessoa (grant por coluna), enfileira coletas sem poder encerrá-las e não executa as funções do coletor (fila, agendamento, retenção, heartbeat, partição de eventos, logins legados, cabeças e registro da âncora). O coletor ganha só o que usa: não lê operador, MFA, sessões, eventos de segurança, tokens nem a tabela de âncoras, não altera membros, autorizações, retenção nem a trilha, e no conector só atualiza o estado da última coleta.
@@ -40,7 +40,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - a lista de segredos ainda podia crescer por `union` com parâmetro de valor padrão: o verificador agora confere a lista pela estrutura (só `concat`, `if`, `createArray` e a condição; a lista da web tem de ser array literal), a conexão de cada segredo precisa começar pela role do processo, o nome do segredo precisa ser literal, e a guarda da testemunha olha o env expandido; 53 mutações no teste do verificador (20 novas nesta versão);
   - login, MFA e sessão saíram da lista de ações da trilha (vão para `evento_seguranca`), junto com `CONECTOR_ATUALIZADO`, que ninguém gravava.
 
-## [0.2.0-alpha.8] - 2027-01-02 — ponte com o GRCWeb (antecipação da Fase 2)
+## [0.2.0-alpha.8] - 2026-12-31 — ponte com o GRCWeb (antecipação da Fase 2)
 
 ### Adicionado
 - **Catálogo versionado de métricas** `gw-metricas-v1` (M9): 14 métricas de identidade, aplicativos, devices, postura e operação, cada uma com unidade, direção, limiar sugerido e referências a ISO/IEC 27001:2022, PCI DSS v4.0.1, CIS Controls v8.1 e LGPD. As que vêm de constatação usam a mesma regra da tela de postura.
@@ -61,7 +61,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - segunda passada: trocar o operador da linha de membro também revoga (com registro na trilha), o disjuntor global não conta pedidos malformados e lembra tokens válidos por 48 horas (ruído de scanner não derruba a integração), percentuais calculados em inteiros (sem erro de ponto flutuante) e contas do Azure DevOps fora dos "MFA desconhecido";
   - lock na criação de token, revogação simultânea responde 404, `Bearer` sem diferenciar maiúsculas, `error="invalid_token"`, teste que exige token em toda rota de `/api/v1` e comentário do contexto por token corrigido (a garantia de "só agregados" é do código, não de policy).
 
-## [0.2.0-alpha.7] - 2027-01-02 — âncora externa da trilha de auditoria
+## [0.2.0-alpha.7] - 2026-12-31 — âncora externa da trilha de auditoria
 
 ### Adicionado
 - **Âncora externa da cadeia de auditoria** (mitiga a exceção E1). A cada hora, o coletor exporta para fora do banco a cabeça da cadeia (sequência e hash, nunca o conteúdo) de cada organização:
