@@ -30,6 +30,7 @@ const rotaVinculo = await import("@/app/api/contas/[id]/vinculo/route");
 const rotaRetencao = await import("@/app/api/organizacao/retencao/route");
 const rotaAcessoTimeline = await import("@/app/api/membros/[id]/timeline/route");
 const rotaTimeline = await import("@/app/api/pessoas/[id]/timeline/route");
+const rotaTriagem = await import("@/app/api/deteccoes/[id]/triagem/route");
 
 const urlApp = process.env.DATABASE_URL;
 const urlDona = process.env.DATABASE_URL_MIGRATE;
@@ -44,6 +45,7 @@ let leitor: string;
 let adminB: string;
 let pessoa: string;
 let conta: string;
+let conectorBaseId: string;
 
 async function operador(nome: string): Promise<string> {
   return (await app.query("SELECT operador_registrar_login('ENTRA', $1, $2, $3) AS id", [randomUUID(), `${randomUUID().slice(0, 6)}@exemplo.test`, nome])).rows[0].id;
@@ -91,6 +93,7 @@ beforeAll(async () => {
     });
     return [p.id, ct.id];
   }));
+  conectorBaseId = conectorBase;
 });
 
 afterAll(async () => {
@@ -378,5 +381,60 @@ describe("filtros da timeline no banco (issue #34)", () => {
       tx.registroAuditoria.findFirst({ where: { acao: "EXPORTACAO_GERADA" }, orderBy: { criadoEm: "desc" }, select: { detalhes: true } }),
     );
     expect(r?.detalhes).toMatchObject({ ip: "203.0.113.7", papel: "ambos" });
+  });
+});
+
+describe("triagem de detecção (M12)", () => {
+  async function novaDeteccao(): Promise<string> {
+    const chave = randomUUID();
+    await comoColetor(() =>
+      comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) =>
+        tx.deteccao.createMany({ data: [{ organizacaoId: org, regra: "RAJADA_MFA", chave, severidade: "ALTA", titulo: "Rajada de MFA negado", contaId: conta, conectorId: conectorBaseId, ocorridaEm: new Date(), detalhes: { ocorrencias: 5 } }] }),
+      ),
+    );
+    return comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => (await tx.deteccao.findFirstOrThrow({ where: { chave }, select: { id: true } })).id);
+  }
+
+  it("ADMIN reconhece e marca falso positivo com nota; a trilha guarda só que houve nota", async () => {
+    const id = await novaDeteccao();
+    logar(admin, org, "ADMIN");
+    const antes = await contarAuditoria("DETECCAO_TRIADA");
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx(id))).status).toBe(200);
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "FALSO_POSITIVO", nota: "VPN da empresa" }), ctx(id))).status).toBe(200);
+    const d = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.deteccao.findUniqueOrThrow({ where: { id }, select: { estado: true, triadaPor: true, triadaEm: true, notaTriagem: true } }));
+    expect(d).toMatchObject({ estado: "FALSO_POSITIVO", triadaPor: admin, notaTriagem: "VPN da empresa" });
+    expect(d.triadaEm).toBeInstanceOf(Date);
+    expect(await contarAuditoria("DETECCAO_TRIADA")).toBe(antes + 2);
+    const ultimo = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) =>
+      tx.registroAuditoria.findFirst({ where: { acao: "DETECCAO_TRIADA" }, orderBy: { seq: "desc" }, select: { detalhes: true } }),
+    );
+    expect(ultimo?.detalhes).toEqual({ regra: "RAJADA_MFA", de: "RECONHECIDA", para: "FALSO_POSITIVO", comNota: true });
+  });
+
+  it("LEITOR, outra organização, estado inválido, nota longa e origem de outro site são recusados", async () => {
+    const id = await novaDeteccao();
+    logar(leitor, org, "LEITOR");
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx(id))).status).toBe(403);
+    logar(adminB, orgB, "ADMIN");
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx(id))).status).toBe(404);
+    logar(admin, org, "ADMIN");
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "APAGADA" }), ctx(id))).status).toBe(400);
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA", nota: "x".repeat(501) }), ctx(id))).status).toBe(400);
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }, { origin: "https://atacante.example" }), ctx(id))).status).toBe(403);
+    expect((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx("nao-e-uuid"))).status).toBe(404);
+    const d = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.deteccao.findUniqueOrThrow({ where: { id }, select: { estado: true } }));
+    expect(d.estado).toBe("ABERTA");
+  });
+
+  it("ADMIN rebaixado com a sessão ainda aberta é recusado sem erro interno e sem alterar nada", async () => {
+    const id = await novaDeteccao();
+    const rebaixado = await operador("Admin rebaixado");
+    await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN')", [org, rebaixado]);
+    await dona.query("UPDATE membro SET papel = 'LEITOR' WHERE organizacao_id = $1 AND operador_id = $2", [org, rebaixado]);
+    logar(rebaixado, org, "ADMIN");
+    // A RLS já não mostra a detecção a quem não é ADMIN nem tem timeline: 404 ou 403, nunca 500.
+    expect([403, 404]).toContain((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx(id))).status);
+    const d = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.deteccao.findUniqueOrThrow({ where: { id }, select: { estado: true } }));
+    expect(d.estado).toBe("ABERTA");
   });
 });

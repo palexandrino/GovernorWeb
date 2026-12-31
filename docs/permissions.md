@@ -12,7 +12,7 @@ Regra geral: **só leitura**. Nenhuma permissão listada permite criar, alterar 
 | `Group.Read.All` | Grupos e membros | M2 | Idem |
 | `RoleManagement.Read.Directory` | Roles do diretório atribuídas (ativas) | M2, M4 | Idem |
 | `RoleEligibilitySchedule.Read.Directory` | Roles elegíveis no PIM (opcional; exige Entra ID P2) | M2, M4 | Idem |
-| `AuditLog.Read.All` | Último login (`signInActivity`), relatório de registro de MFA, logs de login e auditoria do diretório (exige Entra ID P1 para logins) | M2, M3, M4 | Idem |
+| `AuditLog.Read.All` | Último login (`signInActivity`), relatório de registro de MFA, logs de login e auditoria do diretório (exige Entra ID P1 para logins). Desde a v0.3.0-alpha.1, os mesmos logs alimentam as detecções (role atribuída e permissões de consentimento vêm da auditoria), sem permissão nova | M2, M3, M4, M12 | Idem |
 | `Organization.Read.All` | Nomes das licenças (`subscribedSkus`) | M2 | Idem |
 | `Application.Read.All` | Registros de aplicativo e service principals: nome, donos e **metadados** das credenciais (tipo, nome, início, fim). O Graph não devolve o valor de segredos e devolve o `key` dos certificados como nulo em listagens; mesmo assim, o coletor só copia tipo, nome, início e fim (descarta `key` e o `hint` dos segredos), com teste garantindo isso | M11 | Idem |
 | `Device.Read.All` | Devices do Entra ID (sistema, tipo de vínculo, conformidade, último login) e donos registrados | M13 | Idem |

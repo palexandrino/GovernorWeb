@@ -200,6 +200,43 @@ export const CATALOGO: readonly DefinicaoMetrica[] = [
     referencias: [{ norma: "ISO/IEC 27001:2022", item: "A.8.9" }],
   },
   {
+    codigo: "threats.detections_untriaged_24h",
+    titulo: "Detecções sem triagem há mais de 24 horas",
+    descricao: "Detecções de ameaça de identidade (viagem impossível, força bruta, rajada de MFA, nova role privilegiada, consentimento de app com permissão alta) ainda abertas, sem reconhecimento nem falso positivo, detectadas há mais de 24 horas. Mede se os alertas estão sendo analisados no prazo.",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: { operador: "=", valor: 0 },
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.5.25" },
+      { norma: "PCI DSS v4.0.1", item: "10.4.3" },
+      { norma: "CIS Controls v8.1", item: "8.11" },
+    ],
+  },
+  {
+    codigo: "threats.high_severity_detections_30d",
+    titulo: "Detecções altas ou críticas em 30 dias",
+    descricao: "Detecções de severidade alta ou crítica nos últimos 30 dias, menos as marcadas como falso positivo. Indicador de atividade, sem limiar sugerido: a tendência importa mais que o número.",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: null,
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.8.16" },
+      { norma: "CIS Controls v8.1", item: "13.1" },
+    ],
+  },
+  {
+    codigo: "identity.high_risk_people",
+    titulo: "Pessoas com risco alto ou crítico",
+    descricao: "Pessoas com score de risco de 50 ou mais (privilégio, constatações de postura abertas e detecções dos últimos 30 dias). Só a contagem: quem são fica no GovernorWeb.",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: null,
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.8.2" },
+      { norma: "ISO/IEC 27001:2022", item: "A.8.16" },
+    ],
+  },
+  {
     codigo: "platform.collection_coverage",
     titulo: "Cobertura de coleta",
     descricao: "Percentual de conectores ativos (os desativados ficam fora; os nunca coletados contam) com coleta concluída nas últimas 26 horas. Abaixo de 100%, as outras métricas podem estar desatualizadas para parte do ambiente.",

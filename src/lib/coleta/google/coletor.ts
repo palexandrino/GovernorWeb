@@ -311,6 +311,7 @@ export async function coletarGoogle(
       (at.events ?? []).slice(0, 5).forEach((e, n) => {
         const nome = texto(e.name, 200) ?? "evento";
         const falhou = /failure|suspicious/i.test(nome);
+        const params = parametros(e);
         eventos.push({
           idExterno: `${texto(at.id?.uniqueQualifier, 200) ?? quando.getTime()}:${n}`,
           ocorridoEm: quando,
@@ -319,13 +320,14 @@ export async function coletarGoogle(
           resultado: aplicacao === "login" ? (falhou ? "FALHA" : nome === "login_success" ? "SUCESSO" : "DESCONHECIDO") : "SUCESSO",
           atorIdExterno: texto(at.actor?.profileId, 255),
           atorLogin: emailOuNulo(at.actor?.email),
-          alvo: null,
+          // Console de admin: a conta afetada vem no parâmetro USER_EMAIL (ex.: ASSIGN_ROLE).
+          alvo: aplicacao === "admin" ? emailOuNulo(params.USER_EMAIL) : null,
           ip: ipOuNulo(at.ipAddress),
           pais: null,
           cidade: null,
           aplicativo: aplicacao === "login" ? "Google Workspace" : "Console de administração",
           fonte: aplicacao === "login" ? "GOOGLE_LOGIN" : "GOOGLE_ADMIN",
-          detalhes: parametros(e),
+          detalhes: params,
         });
       });
     }

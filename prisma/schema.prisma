@@ -28,6 +28,7 @@ model Organizacao {
   tokensApi    TokenApi[]
   eventos      Evento[]
   constatacoes Constatacao[]
+  deteccoes    Deteccao[]
 
   @@map("organizacao")
 }
@@ -120,6 +121,7 @@ model Conector {
   dispositivos Dispositivo[]
   coletas      Coleta[]
   constatacoes Constatacao[]
+  deteccoes    Deteccao[]
 
   @@unique([organizacaoId, tipo, identificadorExterno])
   @@unique([organizacaoId, id])
@@ -176,6 +178,7 @@ model Conta {
   papeis       PapelAtribuido[]
   licencas     Licenca[]
   constatacoes Constatacao[]
+  deteccoes    Deteccao[]
 
   @@unique([conectorId, idExterno])
   @@unique([organizacaoId, id], map: "conta_org_id_unico")
@@ -400,6 +403,45 @@ model Constatacao {
 
   @@unique([organizacaoId, regra, chave])
   @@map("constatacao")
+}
+
+/// Detecção de ameaça de identidade (M12). O coletor grava (sempre ABERTA); a web lê com a
+/// permissão de timeline e só ADMIN faz a triagem (colunas de triagem). Ver docs/deteccoes.md.
+model Deteccao {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  regra         String
+  chave         String
+  severidade    String
+  titulo        String
+  contaId       String?   @map("conta_id") @db.Uuid
+  conectorId    String    @map("conector_id") @db.Uuid
+  ocorridaEm    DateTime  @map("ocorrida_em") @db.Timestamptz(6)
+  // padrões no banco: o coletor não grava estado nem data de detecção (grant por coluna)
+  detectadaEm   DateTime  @default(dbgenerated("now()")) @map("detectada_em") @db.Timestamptz(6)
+  detalhes      Json      @default(dbgenerated("'{}'::jsonb"))
+  estado        String    @default(dbgenerated("'ABERTA'::text"))
+  triadaPor     String?   @map("triada_por") @db.Uuid
+  triadaEm      DateTime? @map("triada_em") @db.Timestamptz(6)
+  notaTriagem   String?   @map("nota_triagem")
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  conta       Conta?      @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+  conector    Conector    @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@unique([organizacaoId, regra, chave])
+  @@map("deteccao")
+}
+
+/// Último login com sucesso por conta (horário e país), para correlacionar entre coletas. Só do coletor.
+model DeteccaoUltimoLogin {
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  contaId       String   @map("conta_id") @db.Uuid
+  ocorridoEm    DateTime @map("ocorrido_em") @db.Timestamptz(6)
+  pais          String
+
+  @@id([organizacaoId, contaId])
+  @@map("deteccao_ultimo_login")
 }
 
 /// Heartbeat das instâncias do coletor (metadado operacional global, sem dado de organização).

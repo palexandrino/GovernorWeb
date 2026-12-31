@@ -7,6 +7,7 @@ const ITENS = [
   { href: "/", rotulo: "Visão geral" },
   { href: "/pessoas", rotulo: "Pessoas" },
   { href: "/postura", rotulo: "Postura" },
+  { href: "/deteccoes", rotulo: "Detecções" },
   { href: "/aplicativos", rotulo: "Aplicativos" },
   { href: "/dispositivos", rotulo: "Devices" },
   { href: "/conectores", rotulo: "Conectores" },

@@ -4,6 +4,9 @@ import { z } from "zod";
 import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
 import { Cabecalho, Cartao, Selo, SeloMfa, Vazio, data, ROTULO_CONECTOR } from "@/components/ui";
+import { SeloRisco } from "@/components/risco";
+import { calcularRiscos } from "@/lib/risco/calcular";
+import { RISCO_ZERO } from "@/lib/risco/score";
 
 export const metadata: Metadata = { title: "Pessoas · GovernorWeb" };
 
@@ -13,6 +16,7 @@ const filtros = z.object({
   situacao: z.enum(["ATIVA", "INATIVA", "DESLIGADA", "DESCONHECIDA"]).optional().catch(undefined),
   privilegiadas: z.literal("1").optional().catch(undefined),
   pagina: z.coerce.number().int().min(1).max(1000).default(1).catch(1),
+  ordem: z.enum(["nome", "risco"]).default("nome").catch("nome"),
 });
 
 const COR_SITUACAO: Record<string, string> = {
@@ -32,34 +36,47 @@ export default async function Pessoas(props: PageProps<"/pessoas">) {
     ...(f.privilegiadas ? { contas: { some: { removidaEm: null, papeis: { some: { privilegiado: true, atribuicao: "ATIVA" } } } } } : {}),
   };
 
-  const [total, pessoas] = await comOrganizacao(sessao, (tx) =>
-    Promise.all([
-      tx.pessoa.count({ where: onde }),
-      tx.pessoa.findMany({
-        where: onde,
-        orderBy: { nomeExibicao: "asc" },
-        skip: (f.pagina - 1) * POR_PAGINA,
-        take: POR_PAGINA,
-        select: {
-          id: true,
-          nomeExibicao: true,
-          emailPrincipal: true,
-          situacao: true,
-          contas: {
-            where: { removidaEm: null },
-            select: { habilitada: true, mfaRegistrado: true, mfaResistentePhishing: true, ultimoLoginEm: true, conector: { select: { tipo: true } }, papeis: { where: { privilegiado: true, atribuicao: "ATIVA" }, select: { papelNome: true } } },
-          },
-          _count: { select: { constatacoes: { where: { resolvidaEm: null } } } },
-        },
-      }),
-    ]),
-  );
+  const selecao = {
+    id: true,
+    nomeExibicao: true,
+    emailPrincipal: true,
+    situacao: true,
+    contas: {
+      where: { removidaEm: null },
+      select: { habilitada: true, mfaRegistrado: true, mfaResistentePhishing: true, ultimoLoginEm: true, conector: { select: { tipo: true } }, papeis: { where: { privilegiado: true, atribuicao: "ATIVA" }, select: { papelNome: true } } },
+    },
+    _count: { select: { constatacoes: { where: { resolvidaEm: null } } } },
+  } as const;
+
+  const { total, pessoas, riscos } = await comOrganizacao(sessao, async (tx) => {
+    const total = await tx.pessoa.count({ where: onde });
+    if (f.ordem === "risco") {
+      // Primeiro quem tem algum fator de risco (do maior score para o menor, desempate pelo nome),
+      // depois as pessoas de risco zero em ordem alfabética, paginadas no banco.
+      const riscos = await calcularRiscos(tx);
+      const comRisco = await tx.pessoa.findMany({ where: { AND: [onde, { id: { in: [...riscos.keys()] } }] }, select: { id: true, nomeExibicao: true }, orderBy: { nomeExibicao: "asc" } });
+      const ordenadas = comRisco.map((p) => p.id).sort((a, b) => (riscos.get(b)?.score ?? 0) - (riscos.get(a)?.score ?? 0));
+      const inicio = (f.pagina - 1) * POR_PAGINA;
+      const daLista = ordenadas.slice(inicio, inicio + POR_PAGINA);
+      const faltam = POR_PAGINA - daLista.length;
+      const semRisco = faltam > 0
+        ? await tx.pessoa.findMany({ where: { AND: [onde, { id: { notIn: ordenadas } }] }, orderBy: { nomeExibicao: "asc" }, skip: Math.max(0, inicio - ordenadas.length), take: faltam, select: { id: true } })
+        : [];
+      const pagina = [...daLista, ...semRisco.map((p) => p.id)];
+      const detalhes = await tx.pessoa.findMany({ where: { id: { in: pagina } }, select: selecao });
+      const porId = new Map(detalhes.map((p) => [p.id, p]));
+      return { total, pessoas: pagina.flatMap((id) => porId.get(id) ?? []), riscos };
+    }
+    const pessoas = await tx.pessoa.findMany({ where: onde, orderBy: { nomeExibicao: "asc" }, skip: (f.pagina - 1) * POR_PAGINA, take: POR_PAGINA, select: selecao });
+    return { total, pessoas, riscos: await calcularRiscos(tx, pessoas.map((p) => p.id)) };
+  });
   const paginas = Math.max(1, Math.ceil(total / POR_PAGINA));
   const link = (pagina: number) => {
     const p = new URLSearchParams();
     if (f.q) p.set("q", f.q);
     if (f.situacao) p.set("situacao", f.situacao);
     if (f.privilegiadas) p.set("privilegiadas", "1");
+    if (f.ordem === "risco") p.set("ordem", "risco");
     p.set("pagina", String(pagina));
     return `/pessoas?${p.toString()}`;
   };
@@ -79,6 +96,10 @@ export default async function Pessoas(props: PageProps<"/pessoas">) {
         <label className="flex items-center gap-2 text-sm text-slate-300">
           <input type="checkbox" name="privilegiadas" value="1" defaultChecked={!!f.privilegiadas} /> Só com role privilegiada
         </label>
+        <select name="ordem" defaultValue={f.ordem} aria-label="Ordenar" className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-300">
+          <option value="nome">Ordenar por nome</option>
+          <option value="risco">Maior risco primeiro</option>
+        </select>
         <button className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:border-marca-500">Filtrar</button>
         <span className="ml-auto text-xs text-slate-500">{total} pessoa(s)</span>
       </form>
@@ -96,6 +117,7 @@ export default async function Pessoas(props: PageProps<"/pessoas">) {
                   <th className="px-5 py-3 hidden md:table-cell">MFA</th>
                   <th className="px-5 py-3 hidden lg:table-cell">Último login</th>
                   <th className="px-5 py-3">Constatações</th>
+                  <th className="px-5 py-3">Risco</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -121,6 +143,7 @@ export default async function Pessoas(props: PageProps<"/pessoas">) {
                       <td className="px-5 py-3 hidden md:table-cell">{pior ? <SeloMfa registrado={pior.mfaRegistrado} resistente={pior.mfaResistentePhishing} /> : "—"}</td>
                       <td className="px-5 py-3 hidden lg:table-cell text-xs text-slate-400">{data(ultimo ?? null)}</td>
                       <td className="px-5 py-3">{p._count.constatacoes ? <Selo classe="border-orange-800/70 bg-orange-950/60 text-orange-300">{p._count.constatacoes}</Selo> : <span className="text-xs text-slate-600">0</span>}</td>
+                      <td className="px-5 py-3"><SeloRisco risco={riscos.get(p.id) ?? RISCO_ZERO} /></td>
                     </tr>
                   );
                 })}

@@ -14,6 +14,8 @@ import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
 import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
+import { registrarDeteccoes } from "@/lib/deteccao/gravar";
+import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
 import type { AplicativoColetado, ContaColetada, DispositivoColetado, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
 
 const agora = new Date();
@@ -82,9 +84,15 @@ function eventosLogin(): EventoColetado[] {
       });
     }
   }
-  // Bruno: falhas seguidas de outro país, depois sucesso (vira detecção na Fase 1c).
-  for (let k = 0; k < 4; k++) e.push({ idExterno: `si-f${k}`, ocorridoEm: horas(30 + k * 0.1), classeUid: 3002, atividade: "Login", resultado: "FALHA", atorIdExterno: "ms-bruno", atorLogin: null, alvo: null, ip: "198.51.100.7", pais: "PT", cidade: "Lisboa", aplicativo: "Azure Portal", fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 50126, motivoFalha: "Senha inválida" } });
-  e.push({ idExterno: "au-1", ocorridoEm: horas(50), classeUid: 3005, atividade: "Add member to role", resultado: "SUCESSO", atorIdExterno: "ms-ana", atorLogin: `ana.souza@${dom}`, alvo: `bruno.lima@${dom}`, ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "RoleManagement" } });
+  // Fase 1c (detecções): Bruno, sem MFA, tem a senha descoberta a partir de Lisboa: 12 senhas erradas
+  // e um login com sucesso 15 minutos depois do último login dele no Brasil (força bruta + viagem impossível).
+  for (let k = 0; k < 12; k++) e.push({ idExterno: `si-f${k}`, ocorridoEm: horas(29.99 - k * 0.02), classeUid: 3002, atividade: "Login", resultado: "FALHA", atorIdExterno: "ms-bruno", atorLogin: `bruno.lima@${dom}`, alvo: null, ip: "198.51.100.7", pais: "PT", cidade: "Lisboa", aplicativo: "Azure Portal", fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 50126, motivoFalha: "Senha inválida" } });
+  e.push({ idExterno: "si-pt", ocorridoEm: horas(29.75), classeUid: 3002, atividade: "Login", resultado: "SUCESSO", atorIdExterno: "ms-bruno", atorLogin: `bruno.lima@${dom}`, alvo: null, ip: "198.51.100.7", pais: "PT", cidade: "Lisboa", aplicativo: "Azure Portal", fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 0 } });
+  // Gustavo (Global Admin): rajada de MFA negado vinda dos EUA (fadiga de MFA), sem login com sucesso.
+  for (let k = 0; k < 6; k++) e.push({ idExterno: `si-m${k}`, ocorridoEm: horas(6 - k * 0.03), classeUid: 3002, atividade: "Login", resultado: "FALHA", atorIdExterno: "ms-gustavo", atorLogin: `gustavo.pires@${dom}`, alvo: null, ip: "192.0.2.55", pais: "US", cidade: "Ashburn", aplicativo: "Office 365", fonte: "ENTRA_LOGIN", detalhes: { codigoErro: 500121, motivoFalha: "Falha na autenticação forte" } });
+  e.push({ idExterno: "au-1", ocorridoEm: horas(50), classeUid: 3005, atividade: "Add member to role", resultado: "SUCESSO", atorIdExterno: "ms-ana", atorLogin: `ana.souza@${dom}`, alvo: `bruno.lima@${dom}`, ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "RoleManagement", tipoAlvo: "User", papelTemplate: USR, papelNome: "User Administrator", papelPrivilegiado: true } });
+  // Eduardo consente um app desconhecido com acesso ao e-mail e aos arquivos (consent phishing).
+  e.push({ idExterno: "au-3", ocorridoEm: horas(20), classeUid: 6003, atividade: "Consent to application", resultado: "SUCESSO", atorIdExterno: "ms-eduardo", atorLogin: `eduardo.nunes@${dom}`, alvo: "PDF Converter Online", ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "ApplicationManagement", tipoAlvo: "ServicePrincipal", permissoes: "[] => [[Scope: Mail.ReadWrite Files.ReadWrite.All offline_access User.Read, ]]", permissoesAltas: "Mail.ReadWrite Files.ReadWrite.All", consentimentoAdmin: false } });
   e.push({ idExterno: "au-2", ocorridoEm: horas(70), classeUid: 3001, atividade: "Update user", resultado: "SUCESSO", atorIdExterno: "ms-ana", atorLogin: `ana.souza@${dom}`, alvo: `diego.rocha@${dom}`, ip: null, pais: null, cidade: null, aplicativo: null, fonte: "ENTRA_AUDITORIA", detalhes: { categoria: "UserManagement" } });
   return e;
 }
@@ -239,14 +247,16 @@ async function main() {
 
   // Coletor: o que vem da coleta.
   const postura = await comoColetor(() => comOrganizacao(ctx, async (tx) => {
-    await persistirSnapshot(tx, org, ms.id, snapMs, agora);
+    const eventosMs: { eventos?: EventoParaDeteccao[] } = {};
+    await persistirSnapshot(tx, org, ms.id, snapMs, agora, eventosMs);
     await persistirSnapshot(tx, org, gg.id, snapGg, agora);
     await persistirSnapshot(tx, org, dv.id, snapDv, agora);
     await unificarPessoas(tx, org);
     await derivarPapeisViaGruposEntra(tx, org, agora);
     const p = await recalcularPostura(tx, org, agora);
+    await registrarDeteccoes(tx, org, eventosMs.eventos ?? []);
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.2.0-alpha.9')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.1')`;
     return p;
   }, { timeoutMs: 120_000 }));
 
@@ -286,6 +296,11 @@ async function main() {
   // Web: agendamento salvo pela Ana.
   await comOrganizacao(ctx, async (tx) => {
     for (const [id, h, em] of agendamentos) await tx.conector.update({ where: { id }, data: { agendamentoHoras: h, agendadoPor: op, agendadoEm: em } });
+  });
+  // Web: a Ana já reconheceu a rajada de MFA do Gustavo (triagem registrada).
+  await comOrganizacao(ctx, async (tx) => {
+    const rajada = await tx.deteccao.findFirst({ where: { regra: "RAJADA_MFA" }, select: { id: true } });
+    if (rajada) await tx.deteccao.update({ where: { id: rajada.id }, data: { estado: "RECONHECIDA", triadaPor: op, notaTriagem: "Gustavo confirmou que não aprovou; senha trocada e sessões revogadas." } });
   });
   // Coletor: estado e última coleta de cada conector.
   await comoColetor(() => comOrganizacao(ctx, async (tx) => {

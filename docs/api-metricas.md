@@ -61,10 +61,13 @@ Definição de cada métrica: código, título, descrição, unidade, direção 
 | `devices.noncompliant` | contagem | = 0 | ISO A.8.1 · CIS 4.1 |
 | `devices.unencrypted` | contagem | = 0 | ISO A.8.1 · CIS 3.6 · LGPD art. 46 |
 | `posture.critical_findings` | contagem | = 0 | ISO A.8.9 |
+| `threats.detections_untriaged_24h` | contagem | = 0 | ISO A.5.25 · PCI 10.4.3 · CIS 8.11 |
+| `threats.high_severity_detections_30d` | contagem | — | ISO A.8.16 · CIS 13.1 |
+| `identity.high_risk_people` | contagem | — | ISO A.8.2 · A.8.16 |
 | `platform.collection_coverage` | percentual | ≥ 100 | ISO A.8.16 · PCI 10.7.2 |
 | `platform.audit_chain_integrity` | booleano (1/0) | = 1 | ISO A.8.15 · PCI 10.3.4 |
 
-As métricas com regra de postura contam as constatações abertas da mesma regra da tela de postura: o número é o mesmo nos dois lugares. O limiar é só ponto de partida; quem decide é o consumidor.
+As métricas `threats.*` e `identity.high_risk_people` usam só contagens das detecções (ver [deteccoes.md](deteccoes.md)): nenhuma evidência nem pessoa sai pela API. As métricas com regra de postura contam as constatações abertas da mesma regra da tela de postura: o número é o mesmo nos dois lugares. O limiar é só ponto de partida; quem decide é o consumidor.
 
 Limites conhecidos: papéis privilegiados atribuídos por grupo do Entra ainda não entram nas métricas de privilégio; `identity.permanent_privilege` só mede tenants Microsoft que já usam PIM e não conta o Global Administrator; `identity.inactive_accounts_90d` depende do último login informado pela fonte (sem Entra ID P1, as contas do Entra ficam de fora).
 
