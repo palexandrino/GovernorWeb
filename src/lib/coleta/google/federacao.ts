@@ -14,6 +14,7 @@ import { ErroToken } from "../microsoft/token";
 import type { CredencialGoogleFederada } from "../credenciais";
 
 const TEMPO_LIMITE_MS = 10_000;
+const SERVICE_ACCOUNT = /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/;
 
 /** Endpoint de identidade aceito: só os locais da plataforma Azure, nunca um host externo. */
 function endpointIdentidade(): { url: URL; cabecalhos: Record<string, string>; versao: string } {
@@ -80,7 +81,9 @@ export async function trocarNoSts(audiencia: string, tokenEntra: string, fetchIm
 
 /** Passo 3: a service account assina a asserção (chave gerenciada pelo Google). */
 export async function assinarNoGoogle(emailServiceAccount: string, tokenFederado: string, assercao: Record<string, unknown>, fetchImpl: typeof fetch): Promise<string> {
-  const resposta = await fetchImpl(`https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(emailServiceAccount).replace("%40", "@")}:signJwt`, {
+  // O e-mail vai no caminho da URL: aceito só no formato de service account, sem escape nenhum.
+  if (!SERVICE_ACCOUNT.test(emailServiceAccount)) throw new ErroToken("e-mail da service account fora do formato");
+  const resposta = await fetchImpl(`https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${emailServiceAccount}:signJwt`, {
     method: "POST",
     headers: { authorization: `Bearer ${tokenFederado}`, "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ payload: JSON.stringify(assercao) }),
