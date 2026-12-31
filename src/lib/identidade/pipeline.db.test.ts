@@ -544,18 +544,29 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
     const { coletarDevOps } = await import("@/lib/coleta/devops/coletor");
     const { rotasDevOps } = await import("@/test/graph-falso");
     const falso = criarFetchFalso(rotasDevOps);
-    const snapshot = await coletarDevOps(criarClienteDevOps({ organizacao: "empresa-demo", token: async () => "t", fetchImpl: criarFetchSomenteLeitura(falso.fetchFalso), esperar: async () => {} }), "empresa-demo");
+    const snapshot = await coletarDevOps(criarClienteDevOps({ organizacao: "empresa-demo", token: async () => "t", fetchImpl: criarFetchSomenteLeitura(falso.fetchFalso), esperar: async () => {} }), "empresa-demo", { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
+    const { derivarPapeisViaGruposEntra } = await import("@/lib/identidade/devops-entra");
 
     const r = await comOrganizacao(ctxAdmin(), async (tx) => {
       const dev = await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "DevOps demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: TENANT } } });
       await persistirSnapshot(tx, org, dev.id, snapshot, AGORA);
       await unificarPessoas(tx, org);
+      await derivarPapeisViaGruposEntra(tx, org, AGORA);
       await recalcularPostura(tx, org, AGORA);
       const diegoDevOps = await tx.conta.findFirst({ where: { conectorId: dev.id, idExterno: "aad.diego" }, select: { id: true, pessoaId: true } });
       const diegoEntra = await tx.conta.findFirst({ where: { conectorId: conectorMs, idExterno: "u-diego" }, select: { pessoaId: true } });
       const orfa = await tx.constatacao.findFirst({ where: { regra: "CONTA_ORFA", contaId: diegoDevOps?.id, resolvidaEm: null }, select: { severidade: true } });
       const pca = await tx.papelAtribuido.count({ where: { contaId: diegoDevOps?.id, privilegiado: true } });
-      return { diegoDevOps, diegoEntra, orfa, pca, dev: dev.id };
+      const pessoaDe = async (conectorId: string, idExterno: string) => (await tx.conta.findFirstOrThrow({ where: { conectorId, idExterno }, select: { pessoaId: true } })).pessoaId;
+      const papeisDe = async (idExterno: string) => (await tx.papelAtribuido.findMany({ where: { conta: { conectorId: dev.id, idExterno } }, select: { papelNome: true, privilegiado: true } })).map((p) => p.papelNome);
+      const eventosDiego = await tx.evento.count({ where: { contaId: diegoDevOps?.id, fonte: "DEVOPS_AUDITORIA" } });
+      return {
+        diegoDevOps, diegoEntra, orfa, pca, dev: dev.id, eventosDiego,
+        brunoDevOps: await pessoaDe(dev.id, "aad.bruno"), brunoEntra: await pessoaDe(conectorMs, "u-bruno"),
+        extDevOps: await pessoaDe(dev.id, "aad.ext"), guestEntra: await pessoaDe(conectorMs, "u-guest"), carlaEntra: await pessoaDe(conectorMs, "u-carla"),
+        msaCarla: await pessoaDe(dev.id, "msa.carla"),
+        papeisBruno: await papeisDe("aad.bruno"), papeisAna: await papeisDe("aad.ana"),
+      };
     }, { timeoutMs: 60_000 });
 
     expect(r.diegoDevOps?.pessoaId).toBeTruthy();
@@ -563,5 +574,69 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
     expect(r.pca).toBe(1);
     // Admin da coleção ativo no DevOps com a pessoa desativada no Entra: crítico.
     expect(r.orfa?.severidade).toBe("CRITICA");
+
+    // #43: vínculo pelo objectId (sem diferenciar maiúsculas), não pelo e-mail
+    expect(r.brunoDevOps).toBe(r.brunoEntra);
+    // Convidado externo com o e-mail da Carla vai para a pessoa do convidado, não para a Carla
+    expect(r.extDevOps).toBe(r.guestEntra);
+    expect(r.extDevOps).not.toBe(r.carlaEntra);
+    // Conta Microsoft pessoal com o e-mail da Carla não é unificada
+    expect(r.msaCarla).toBeNull();
+    // Admin pelo grupo "TI" do Entra aninhado no PCA aparece com a role privilegiada
+    expect(r.papeisBruno).toEqual(["Project Collection Administrators (pelo grupo do Entra TI)"]);
+    expect(r.papeisAna).toEqual(expect.arrayContaining(["Project Administrators", "Project Collection Administrators (pelo grupo do Entra TI)"]));
+    // Log de auditoria do DevOps na timeline, ligado à conta pelo login
+    expect(r.eventosDiego).toBe(1);
+  });
+
+  it("objectId ausente no Entra: antes da 1ª coleta do Microsoft vale o e-mail; depois, constatação crítica", async () => {
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const dev = await tx.conector.findFirstOrThrow({ where: { tipo: "AZURE_DEVOPS" }, select: { id: true } });
+      const diego = await tx.conta.findFirstOrThrow({ where: { conectorId: dev.id, idExterno: "aad.diego" }, select: { id: true, dados: true } });
+      // Diego foi apagado no Entra (outro objectId) e segue admin da coleção no DevOps.
+      await tx.conta.update({ where: { id: diego.id }, data: { dados: { ...(diego.dados as object), idNaOrigem: "apagado-no-entra" } } });
+
+      await tx.conector.update({ where: { id: conectorMs }, data: { ultimaColetaEm: null } });
+      await unificarPessoas(tx, org);
+      await recalcularPostura(tx, org, AGORA);
+      const antes = {
+        pessoa: (await tx.conta.findUniqueOrThrow({ where: { id: diego.id }, select: { pessoaId: true } })).pessoaId,
+        semIdentidade: await tx.constatacao.count({ where: { regra: "CONTA_SEM_IDENTIDADE_ENTRA", resolvidaEm: null } }),
+      };
+
+      await tx.conector.update({ where: { id: conectorMs }, data: { ultimaColetaEm: AGORA } });
+      // Grupo do Entra que o conector Microsoft não leu, dentro do PCA
+      const pca = await tx.grupo.findFirstOrThrow({ where: { conectorId: dev.id, idExterno: "vssgp.pca" }, select: { id: true, dados: true } });
+      const d = pca.dados as { papelAdmin: object; gruposEntra: object[] };
+      await tx.grupo.update({ where: { id: pca.id }, data: { dados: { ...d, gruposEntra: [...d.gruposEntra, { objectId: "g-nao-lido", nome: "Admins DevOps" }] } } });
+      await unificarPessoas(tx, org);
+      await recalcularPostura(tx, org, AGORA);
+      const depois = {
+        pessoa: (await tx.conta.findUniqueOrThrow({ where: { id: diego.id }, select: { pessoaId: true } })).pessoaId,
+        semIdentidade: await tx.constatacao.findFirst({ where: { regra: "CONTA_SEM_IDENTIDADE_ENTRA", contaId: diego.id, resolvidaEm: null }, select: { severidade: true } }),
+        naoExpandido: await tx.constatacao.findMany({ where: { regra: "GRUPO_ADMIN_NAO_EXPANDIDO", resolvidaEm: null }, select: { severidade: true, titulo: true } }),
+      };
+      // Restaura para os testes seguintes
+      await tx.conta.update({ where: { id: diego.id }, data: { dados: diego.dados as object } });
+      await tx.grupo.update({ where: { id: pca.id }, data: { dados: d } });
+      return { antes, depois };
+    }, { timeoutMs: 60_000 });
+    expect(r.antes.pessoa).toBeTruthy();
+    expect(r.antes.semIdentidade).toBe(0);
+    expect(r.depois.pessoa).toBeNull();
+    expect(r.depois.semIdentidade?.severidade).toBe("CRITICA");
+    expect(r.depois.naoExpandido).toEqual([{ severidade: "MEDIA", titulo: expect.stringContaining("Admins DevOps") }]);
+  });
+
+  it("papel derivado some quando a pessoa sai do grupo do Entra (recalcula a cada coleta)", async () => {
+    const { derivarPapeisViaGruposEntra } = await import("@/lib/identidade/devops-entra");
+    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+      const ti = await tx.grupo.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "g-ti" }, select: { id: true } });
+      const bruno = await tx.conta.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "u-bruno" }, select: { id: true } });
+      await tx.contaGrupo.delete({ where: { contaId_grupoId: { contaId: bruno.id, grupoId: ti.id } } });
+      await derivarPapeisViaGruposEntra(tx, org, AGORA);
+      return tx.papelAtribuido.count({ where: { conta: { idExterno: "aad.bruno" }, papelIdExterno: { contains: ":via-entra:" } } });
+    }, { timeoutMs: 60_000 });
+    expect(r).toBe(0);
   });
 });

@@ -19,7 +19,7 @@ import { cursorDe, lerFiltroTimeline, paramsDoFiltro, resumoFiltro, whereTimelin
 export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
 
 const POR_PAGINA = 100;
-const ROTULO_FONTE: Record<string, string> = { ENTRA_LOGIN: "Login Entra", ENTRA_AUDITORIA: "Auditoria Entra", GOOGLE_LOGIN: "Login Google", GOOGLE_ADMIN: "Console Google" };
+const ROTULO_FONTE: Record<string, string> = { ENTRA_LOGIN: "Login Entra", ENTRA_AUDITORIA: "Auditoria Entra", GOOGLE_LOGIN: "Login Google", GOOGLE_ADMIN: "Console Google", DEVOPS_AUDITORIA: "Auditoria DevOps" };
 const MAPA_FONTE = new Map(Object.entries(ROTULO_FONTE));
 const MAPA_REGRAS = new Map(Object.entries(REGRAS));
 

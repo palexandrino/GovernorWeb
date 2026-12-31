@@ -155,7 +155,9 @@ export const rotasDevOps: Rotas = {
           corpo: {
             items: [
               // Diego: desabilitado no Entra (rotasMicrosoft) e ainda ativo e admin da coleção no DevOps
-              { id: "e4", user: usuarioDevOps("aad.diego", "Diego Rocha", "diego.rocha@empresa-demo.com.br"), accessLevel: { licenseDisplayName: "Basic", status: "active" }, lastAccessedDate: emDias(-5), dateCreated: emDias(-700) },
+              { id: "e4", user: usuarioDevOps("aad.diego", "Diego Rocha", "diego.rocha@empresa-demo.com.br", { originId: "u-diego" }), accessLevel: { licenseDisplayName: "Basic", status: "active" }, lastAccessedDate: emDias(-5), dateCreated: emDias(-700) },
+              // Conta Microsoft pessoal (msa) cadastrada com o e-mail corporativo da Carla: não é a Carla.
+              { id: "e5", user: usuarioDevOps("msa.carla", "Carla (pessoal)", "carla.mendes@empresa-demo.com.br", { origin: "msa", originId: "00034001-aaaa" }), accessLevel: { licenseDisplayName: "Stakeholder", status: "active" }, lastAccessedDate: emDias(-1), dateCreated: emDias(-30) },
             ],
             continuationToken: null,
           },
@@ -163,9 +165,9 @@ export const rotasDevOps: Rotas = {
       : {
           corpo: {
             items: [
-              { id: "e1", user: usuarioDevOps("aad.ana", "Ana Souza", "Ana.Souza@empresa-demo.com.br"), accessLevel: { licenseDisplayName: "Basic", status: "active" }, lastAccessedDate: emDias(-2), dateCreated: emDias(-400) },
-              { id: "e2", user: usuarioDevOps("aad.bruno", "Bruno Lima", "bruno.lima@empresa-demo.com.br"), accessLevel: { licenseDisplayName: "Basic + Test Plans", status: "active" }, lastAccessedDate: emDias(-120), dateCreated: emDias(-900) },
-              { id: "e3", user: usuarioDevOps("aad.ext", "Consultor Externo", "consultor@parceiro-demo.com", { metaType: "guest" }), accessLevel: { licenseDisplayName: "Stakeholder", status: "pending" }, lastAccessedDate: "0001-01-01T00:00:00Z", dateCreated: emDias(-10) },
+              { id: "e1", user: usuarioDevOps("aad.ana", "Ana Souza", "Ana.Souza@empresa-demo.com.br", { originId: "u-ana" }), accessLevel: { licenseDisplayName: "Basic", status: "active" }, lastAccessedDate: emDias(-2), dateCreated: emDias(-400) },
+              { id: "e2", user: usuarioDevOps("aad.bruno", "Bruno Lima", "bruno.lima@empresa-demo.com.br", { originId: "U-BRUNO" }), accessLevel: { licenseDisplayName: "Basic + Test Plans", status: "active" }, lastAccessedDate: emDias(-120), dateCreated: emDias(-900) },
+              { id: "e3", user: usuarioDevOps("aad.ext", "Consultor Externo", "consultor@parceiro-demo.com", { metaType: "guest", originId: "u-guest", mailAddress: "carla.mendes@empresa-demo.com.br" }), accessLevel: { licenseDisplayName: "Stakeholder", status: "pending" }, lastAccessedDate: "0001-01-01T00:00:00Z", dateCreated: emDias(-10) },
             ],
             continuationToken: "pagina-2",
             totalCount: 4,
@@ -178,10 +180,24 @@ export const rotasDevOps: Rotas = {
         { descriptor: "vssgp.padm", displayName: "Project Administrators", principalName: "[Pagamentos]\\Project Administrators", origin: "vsts" },
         { descriptor: "vssgp.contrib", displayName: "Contributors", principalName: "[Pagamentos]\\Contributors", origin: "vsts" },
         { descriptor: "aadgp.espelho", displayName: "Grupo do Entra", principalName: "[TEAM FOUNDATION]\\Grupo do Entra", origin: "aad" },
+        // Grupo "TI" do Entra (g-ti, membros u-ana e u-bruno) aninhado no PCA (#43)
+        { descriptor: "aadgp.ti", displayName: "TI", principalName: "[TEAM FOUNDATION]\\TI", origin: "aad", originId: "g-ti" },
       ],
     },
   },
-  [`GET ${VSSPS}/graph/Memberships/vssgp.pca`]: { corpo: { value: [{ memberDescriptor: "aad.diego", containerDescriptor: "vssgp.pca" }] } },
+  [`GET ${VSSPS}/graph/Memberships/vssgp.pca`]: { corpo: { value: [{ memberDescriptor: "aad.diego", containerDescriptor: "vssgp.pca" }, { memberDescriptor: "aadgp.ti", containerDescriptor: "vssgp.pca" }] } },
+  // Log de auditoria: a API devolve continuationToken mesmo na última página (hasMore: false encerra).
+  "GET auditservice.dev.azure.com/empresa-demo/_apis/audit/auditlog": {
+    corpo: {
+      decoratedAuditLogEntries: [
+        { id: "aud-1", timestamp: emDias(-1), actorUPN: "Diego.Rocha@empresa-demo.com.br", actorDisplayName: "Diego Rocha", ipAddress: "198.51.100.9", actionId: "Token.PatCreateEvent", details: "Criou um token de acesso pessoal", area: "Token", category: "create", authenticationMechanism: "UserAuthToken authorizationId: 1111" },
+        { id: "aud-2", timestamp: emDias(-2), actorUPN: "ana.souza@empresa-demo.com.br", actionId: "Group.UpdateGroupMembership.Add", details: "Adicionou alguém a um grupo", area: "Group", category: "modify", projectName: "Pagamentos", data: { segredo: "não deve ser copiado" } },
+        { id: "aud-3", timestamp: "data-invalida", actorUPN: "x@y.test", actionId: "Git.RepositoryCreated", area: "Git" },
+      ],
+      continuationToken: "ultimo",
+      hasMore: false,
+    },
+  },
   [`GET ${VSSPS}/graph/Memberships/vssgp.padm`]: { corpo: { value: [{ memberDescriptor: "aad.ana", containerDescriptor: "vssgp.padm" }] } },
   [`GET ${VSSPS}/graph/Memberships/vssgp.contrib`]: {
     corpo: { value: [{ memberDescriptor: "aad.ana" }, { memberDescriptor: "aad.ext" }, { memberDescriptor: "aadgp.espelho" }] },

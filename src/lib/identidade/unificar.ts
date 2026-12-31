@@ -8,8 +8,13 @@
  * Matrícula é texto livre de cada fonte: "1001" no Entra e "1001" no Google podem ser
  * pessoas diferentes. Quando matrícula e e-mail apontam para pessoas diferentes, a conta
  * NÃO é vinculada automaticamente: vira conflito (constatação) para vínculo manual.
+ *
+ * Âncora (#43): a conta do Azure DevOps com origem "aad" segue a pessoa da conta do Entra com o
+ * mesmo objectId, sem olhar o e-mail (que um convidado externo pode ter igual ao de outra pessoa).
+ * Conta "msa" (Microsoft pessoal) não é unificada automaticamente.
  */
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
+import { origemDevOps, pareamentoDevOpsEntra } from "./devops-entra";
 
 export interface ContaParaUnificar {
   id: string;
@@ -21,6 +26,10 @@ export interface ContaParaUnificar {
   tipo: string;
   habilitada: boolean | null;
   removidaEm: Date | null;
+  /** Conta (id interno) cuja pessoa esta conta segue, em vez de unificar por e-mail/matrícula. */
+  ancoraContaId?: string | null;
+  /** Não unificar automaticamente (e desfazer vínculo automático antigo). */
+  semUnificacaoAutomatica?: boolean;
 }
 
 export interface PessoaExistente {
@@ -50,10 +59,17 @@ export interface PlanoUnificacao {
   vinculos: { contaId: string; destino: string }[];
   /** Contas não vinculadas porque matrícula e e-mail indicam pessoas diferentes. */
   conflitos: string[];
+  /** Contas cujo vínculo automático anterior deixa de valer (âncora sem pessoa ou conta msa). */
+  desvinculos: string[];
 }
 
 /** Calcula os vínculos sem tocar no banco (testável à parte). */
-export function planejarUnificacao(contas: ContaParaUnificar[], pessoas: PessoaExistente[]): PlanoUnificacao {
+export function planejarUnificacao(
+  contas: ContaParaUnificar[],
+  pessoas: PessoaExistente[],
+  /** Pessoa de âncoras que não estão em `contas` (ex.: conta do Entra com vínculo fixado à mão). */
+  pessoaDeAncoraFora: ReadonlyMap<string, string | null> = new Map(),
+): PlanoUnificacao {
   const porMatricula = new Map(pessoas.filter((p) => p.matricula).map((p) => [p.matricula as string, p]));
   const porEmail = new Map(pessoas.filter((p) => p.emailPrincipal).map((p) => [p.emailPrincipal as string, p]));
   const novas = new Map<string, PlanoUnificacao["novas"][number]>();
@@ -62,8 +78,18 @@ export function planejarUnificacao(contas: ContaParaUnificar[], pessoas: PessoaE
   // E-mails diferentes para a mesma matrícula indicam pessoas diferentes.
   const divergem = (a: string | null, b: string | null) => Boolean(a && b && a !== b);
 
+  const desvinculos: string[] = [];
+  const ancoradas: ContaParaUnificar[] = [];
   for (const c of contas) {
     if (c.tipo !== "USUARIO" && c.tipo !== "CONVIDADO") continue;
+    if (c.semUnificacaoAutomatica) {
+      if (c.pessoaId) desvinculos.push(c.id);
+      continue;
+    }
+    if (c.ancoraContaId) {
+      ancoradas.push(c);
+      continue;
+    }
     const email = emailDaConta(c);
     const matricula = c.matricula;
     if (!email && !matricula) continue;
@@ -100,19 +126,62 @@ export function planejarUnificacao(contas: ContaParaUnificar[], pessoas: PessoaE
     }
     if (destino !== c.pessoaId) vinculos.push({ contaId: c.id, destino });
   }
-  return { novas: [...novas.values()], vinculos, conflitos };
+
+  // Segunda passada: contas ancoradas seguem o destino da âncora (planejado agora ou já gravado).
+  const destinoPlanejado = new Map(vinculos.map((v) => [v.contaId, v.destino]));
+  const naLista = new Map(contas.map((c) => [c.id, c]));
+  const emConflito = new Set(conflitos);
+  for (const c of ancoradas) {
+    const ancora = c.ancoraContaId as string;
+    const daLista = naLista.get(ancora);
+    const destino = emConflito.has(ancora)
+      ? null
+      : (destinoPlanejado.get(ancora) ?? (daLista ? daLista.pessoaId : (pessoaDeAncoraFora.get(ancora) ?? null)));
+    if (destino) {
+      if (destino !== c.pessoaId) vinculos.push({ contaId: c.id, destino });
+    } else if (c.pessoaId) {
+      desvinculos.push(c.id);
+    }
+  }
+  return { novas: [...novas.values()], vinculos, conflitos, desvinculos };
 }
 
 export async function unificarPessoas(
   tx: TransacaoOrganizacao,
   organizacaoId: string,
 ): Promise<{ pessoasNovas: number; vinculos: number; conflitos: string[] }> {
-  const contas = await tx.conta.findMany({
+  const lidas = await tx.conta.findMany({
     where: { pessoaFixada: false },
-    select: { id: true, pessoaId: true, email: true, login: true, matricula: true, nomeExibicao: true, tipo: true, habilitada: true, removidaEm: true },
+    select: { id: true, conectorId: true, pessoaId: true, email: true, login: true, matricula: true, nomeExibicao: true, tipo: true, habilitada: true, removidaEm: true, dados: true },
   });
   const pessoas = await tx.pessoa.findMany({ select: { id: true, emailPrincipal: true, matricula: true } });
-  const plano = planejarUnificacao(contas, pessoas);
+
+  // Âncoras do Azure DevOps: conta do Entra (mesmo tenant) com o objectId da conta do DevOps.
+  const pares = await pareamentoDevOpsEntra(tx);
+  const msIds = [...new Set([...pares.values()].flatMap((v) => (v ? [v.msId] : [])))];
+  const contasEntra = msIds.length
+    ? await tx.conta.findMany({ where: { conectorId: { in: msIds } }, select: { id: true, conectorId: true, idExterno: true, pessoaId: true } })
+    : [];
+  const entraPorChave = new Map(contasEntra.map((c) => [`${c.conectorId}|${c.idExterno.toLowerCase()}`, c]));
+  const pessoaDeAncoraFora = new Map(contasEntra.map((c) => [c.id, c.pessoaId]));
+
+  const contas: ContaParaUnificar[] = lidas.map(({ conectorId, dados, ...c }) => {
+    if (!pares.has(conectorId)) return c;
+    const { origem, objectId } = origemDevOps(dados);
+    if (origem === "msa") return { ...c, semUnificacaoAutomatica: true };
+    const par = pares.get(conectorId);
+    // Sem conector Microsoft do mesmo tenant não há como conferir o objectId: vale o e-mail.
+    if (origem !== "aad" || !objectId || !par) return c;
+    const ancora = entraPorChave.get(`${par.msId}|${objectId}`);
+    if (ancora) return { ...c, ancoraContaId: ancora.id };
+    // Conector Microsoft ainda sem coleta (ex.: consentimento pendente): "não encontrado" não diz
+    // nada, então vale o e-mail como antes, para não sumir com pessoas e constatações.
+    if (!par.coletado) return c;
+    // objectId que não existe no Entra coletado: não cai para o e-mail (poderia ser de outra pessoa).
+    // A constatação CONTA_SEM_IDENTIDADE_ENTRA aponta o caso na postura.
+    return { ...c, semUnificacaoAutomatica: true };
+  });
+  const plano = planejarUnificacao(contas, pessoas, pessoaDeAncoraFora);
 
   const idNova = new Map<string, string>();
   for (const n of plano.novas) {
@@ -126,6 +195,7 @@ export async function unificarPessoas(
     const pessoaId = v.destino.startsWith("nova:") ? idNova.get(v.destino) : v.destino;
     if (pessoaId) await tx.conta.update({ where: { id: v.contaId }, data: { pessoaId } });
   }
+  if (plano.desvinculos.length) await tx.conta.updateMany({ where: { id: { in: plano.desvinculos }, pessoaFixada: false }, data: { pessoaId: null } });
 
   // Situação de cada pessoa a partir das contas ligadas.
   const todas = await tx.pessoa.findMany({ select: { id: true, situacao: true, contas: { select: { habilitada: true, removidaEm: true } } } });

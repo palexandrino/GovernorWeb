@@ -73,17 +73,23 @@ export async function persistirSnapshot(
     data: { removidaEm: agora },
   });
 
-  const contasDoConector = await tx.conta.findMany({ where: { conectorId }, select: { id: true, idExterno: true, login: true } });
+  const contasDoConector = await tx.conta.findMany({ where: { conectorId }, select: { id: true, idExterno: true, login: true, removidaEm: true } });
   const idConta = new Map(contasDoConector.map((c) => [c.idExterno, c.id]));
-  const idPorLogin = new Map(contasDoConector.filter((c) => c.login).map((c) => [c.login as string, c.id]));
+  // Login reaproveitado (conta removida e outra nova com o mesmo UPN): o evento vai para a ativa.
+  const idPorLogin = new Map(
+    contasDoConector
+      .filter((c) => c.login)
+      .sort((x, y) => Number(x.removidaEm === null) - Number(y.removidaEm === null))
+      .map((c) => [c.login as string, c.id]),
+  );
   const idsContasInternos = contasDoConector.map((c) => c.id);
 
   // ── Grupos e associações (substituídos) ───────────────────────────────────
   for (const g of snapshot.grupos) {
     await tx.grupo.upsert({
       where: { conectorId_idExterno: { conectorId, idExterno: g.idExterno } },
-      create: { organizacaoId, conectorId, idExterno: g.idExterno, nome: g.nome, email: g.email, tipo: g.tipo, coletadoEm: agora },
-      update: { nome: g.nome, email: g.email, tipo: g.tipo, coletadoEm: agora },
+      create: { organizacaoId, conectorId, idExterno: g.idExterno, nome: g.nome, email: g.email, tipo: g.tipo, dados: g.dados ?? {}, coletadoEm: agora },
+      update: { nome: g.nome, email: g.email, tipo: g.tipo, dados: g.dados ?? {}, coletadoEm: agora },
     });
   }
   await tx.grupo.deleteMany({ where: { conectorId, idExterno: { notIn: snapshot.grupos.map((g) => g.idExterno) } } });

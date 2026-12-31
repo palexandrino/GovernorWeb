@@ -21,6 +21,7 @@ import { ESCOPOS_DISPOSITIVOS_GOOGLE, obterTokenGoogle } from "./google/token";
 import { coletarGoogle, criarClienteGoogle, ErroGoogle, ErroPermissaoGoogle } from "./google/coletor";
 import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
+import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
 import type { Snapshot } from "./tipos";
 
@@ -92,7 +93,7 @@ async function lerFonte(
       clienteDispositivos: () => criarClienteGoogle({ token: tokenDispositivos, fetchImpl: deps.fetchImpl }),
     });
   }
-  if (conector.tipo === "AZURE_DEVOPS") return coletarDevOps(clienteDevOps(conector, deps), conector.identificadorExterno);
+  if (conector.tipo === "AZURE_DEVOPS") return coletarDevOps(clienteDevOps(conector, deps), conector.identificadorExterno, { eventosDesde });
   throw new ErroCredencial(`conector do tipo ${conector.tipo} ainda não é suportado`);
 }
 
@@ -230,6 +231,8 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
         const agora = deps.agora();
         const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora);
         const { conflitos, ...unificacao } = await unificarPessoas(tx, coleta.organizacaoId);
+        // Depende do DevOps e do Entra juntos: roda depois da coleta de qualquer um dos dois.
+        await derivarPapeisViaGruposEntra(tx, coleta.organizacaoId, agora);
         const postura = await recalcularPostura(tx, coleta.organizacaoId, agora, new Set(conflitos));
         const [{ apagados } = { apagados: 0n }] = await tx.$queryRaw<{ apagados: bigint }[]>`SELECT evento_aplicar_retencao() AS apagados`;
         const resumo = {

@@ -9,6 +9,7 @@ import { Client } from "pg";
 import { comOrganizacao } from "@/lib/db/prisma";
 import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
+import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
 import type { AplicativoColetado, ContaColetada, DispositivoColetado, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
 
@@ -85,6 +86,19 @@ function eventosLogin(): EventoColetado[] {
   return e;
 }
 
+// Log de auditoria do Azure DevOps fictício (#43): mudanças de acesso feitas pela Ana e um PAT do Diego.
+function eventosDevOps(): EventoColetado[] {
+  const ev = (id: string, h: number, ator: string, atividade: string, area: string, acao: string, classe: 3005 | 6003, extra: Record<string, string> = {}): EventoColetado => ({
+    idExterno: id, ocorridoEm: horas(h), classeUid: classe, atividade, resultado: "SUCESSO", atorIdExterno: null, atorLogin: `${ator}@${dom}`, alvo: null,
+    ip: "203.0.113.10", pais: null, cidade: null, aplicativo: "Azure DevOps", fonte: "DEVOPS_AUDITORIA", detalhes: { area, acao, categoria: "modify", ...extra },
+  });
+  return [
+    ev("dv-1", 5, "ana.souza", "Adicionou Eduardo Nunes ao grupo [Pagamentos]\\Project Administrators", "Group", "Group.UpdateGroupMembership.Add", 3005, { projeto: "Pagamentos" }),
+    ev("dv-2", 26, "ana.souza", "Alterou a política de branch do repositório pagamentos-api", "Policy", "Policy.PolicyConfigModified", 6003, { projeto: "Pagamentos" }),
+    ev("dv-3", 3, "diego.rocha", "Criou um token de acesso pessoal com escopo total", "Token", "Token.PatCreateEvent", 3005, { autenticacao: "Session" }),
+  ];
+}
+
 // Aplicativos e devices fictícios (v0.2.0-alpha.1). dias(n) = n dias atrás; negativo = no futuro.
 const cred = (id: string, tipo: "SEGREDO" | "CERTIFICADO", nome: string | null, inicio: number, fim: number) => ({ idExterno: id, tipo, nome, inicio: dias(inicio), fim: dias(fim) });
 const app = (id: string, nome: string, extra: Partial<AplicativoColetado>): AplicativoColetado => ({
@@ -119,7 +133,7 @@ const dispositivosGoogle: DispositivoColetado[] = [
 const devops = (id: string, nome: string, login: string, nivel: string, ultimoDias: number | null, extra: Partial<ContaColetada> = {}): ContaColetada => ({
   idExterno: id, login: `${login}@${dom}`, email: `${login}@${dom}`, nomeExibicao: nome, tipo: "USUARIO", habilitada: true,
   ultimoLoginEm: ultimoDias === null ? null : dias(ultimoDias), criadaNaOrigemEm: dias(700), matricula: null, departamento: null, cargo: null,
-  mfaRegistrado: null, mfaResistentePhishing: null, mfaMetodos: [], dados: { nivelAcesso: nivel, statusLicenca: "active", origem: "aad" }, ...extra,
+  mfaRegistrado: null, mfaResistentePhishing: null, mfaMetodos: [], dados: { nivelAcesso: nivel, statusLicenca: "active", origem: "aad", idNaOrigem: id.replace("aad.", "ms-") }, ...extra,
 });
 const contasDevOps: ContaColetada[] = [
   devops("aad.ana", "Ana Souza", "ana.souza", "Basic", 1),
@@ -154,7 +168,11 @@ async function main() {
     const snapDv: Snapshot = {
       contas: contasDevOps,
       grupos: [
-        { idExterno: "vssgp.pca", nome: "[empresa-demo]\\Project Collection Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.diego", "aad.gustavo"] },
+        // O grupo "TI - Administradores" do Entra está dentro do PCA: Ana vira admin da coleção por ele (#43).
+        {
+          idExterno: "vssgp.pca", nome: "[empresa-demo]\\Project Collection Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.diego", "aad.gustavo"],
+          dados: { papelAdmin: { papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps" }, gruposEntra: [{ objectId: "grp-ti", nome: "TI - Administradores" }] },
+        },
         { idExterno: "vssgp.padm", nome: "[Pagamentos]\\Project Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.eduardo"] },
         { idExterno: "vssgp.contrib", nome: "[Pagamentos]\\Contributors", email: null, tipo: "SEGURANCA", membros: ["aad.ana", "aad.eduardo", "aad.igor"] },
       ],
@@ -164,7 +182,7 @@ async function main() {
         { contaIdExterno: "aad.eduardo", papelIdExterno: "devops:project-administrators:pagamentos", papelNome: "Project Administrators", escopo: "Projeto Pagamentos", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
       ],
       licencas: [],
-      eventos: [],
+      eventos: eventosDevOps(),
       avisos: [],
     };
 
@@ -205,6 +223,7 @@ async function main() {
     await persistirSnapshot(tx, org, gg.id, snapGg, agora);
     await persistirSnapshot(tx, org, dv.id, snapDv, agora);
     await unificarPessoas(tx, org);
+    await derivarPapeisViaGruposEntra(tx, org, agora);
     const postura = await recalcularPostura(tx, org, agora);
     const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; resumo?: object; erro?: string }) =>
       tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: extra.estado ?? "CONCLUIDA", modo: extra.modo ?? "COMPLETA", criadaEm, iniciadaEm: criadaEm, concluidaEm: criadaEm, resumo: extra.resumo ?? {}, erro: extra.erro ?? null } });

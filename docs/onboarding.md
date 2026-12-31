@@ -158,7 +158,7 @@ Entre como **Admin** e vá em **Conectores > Novo conector**.
 | --- | --- | --- |
 | Microsoft | Nome e **Tenant ID** (GUID do tenant monitorado) | Clique em **Abrir consentimento do administrador do tenant**, entre com um Global Admin do lab e aceite. A tela da Microsoft lista exatamente as permissões do passo 1.2 |
 | Google Workspace | Nome, **domínio** e **administrador delegado** (um super admin do lab, usado como `sub` do token só para leitura) | Nada: a delegação do passo 2.2 já autoriza |
-| Azure DevOps | Nome, **organização** (o que vem depois de `dev.azure.com/`) e **Tenant ID** do Entra ligado à organização | Se o tenant ainda não tem o app, use o link de consentimento. Depois, em *Organization settings > Users > Add users*, procure o app pelo nome e adicione com nível **Stakeholder**. Ver [permissions.md](permissions.md#azure-devops) |
+| Azure DevOps | Nome, **organização** (o que vem depois de `dev.azure.com/`) e **Tenant ID** do Entra ligado à organização | Se o tenant ainda não tem o app, use o link de consentimento. Depois, em *Organization settings > Users > Add users*, procure o app pelo nome e adicione com nível **Stakeholder**. Para o log de auditoria (opcional), ligue *Policies > Log Audit Events* e dê **View audit log** a um grupo com o app. O tenant também precisa estar autorizado como `MICROSOFT` (seção 3.1). Ver [permissions.md](permissions.md#azure-devops) |
 
 ## 4. Validar
 
