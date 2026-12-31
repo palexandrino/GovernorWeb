@@ -54,6 +54,7 @@ jobs:
       PGPASSWORD: postgres-ci
       DATABASE_URL_MIGRATE: postgresql://governorweb_owner:owner-ci@localhost:5432/governorweb
       DATABASE_URL: postgresql://governorweb_app:app-ci@localhost:5432/governorweb
+      DATABASE_URL_COLETOR: postgresql://governorweb_coletor:coletor-ci@localhost:5432/governorweb
       # Habilita o teste que simula adulteração do log de auditoria por um superusuário.
       DATABASE_URL_SUPERUSER: postgresql://postgres:postgres-ci@localhost:5432/governorweb
     steps:
@@ -68,6 +69,7 @@ jobs:
         run: |
           psql -h localhost -U postgres -d governorweb -v ON_ERROR_STOP=1 \
             -v owner_password=owner-ci -v app_password=app-ci \
+            -v coletor_password=coletor-ci \
             -f infra/db/00-roles.sql
       - run: npm ci --ignore-scripts
       - run: npx prisma generate
