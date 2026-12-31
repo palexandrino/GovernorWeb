@@ -60,13 +60,20 @@ O conector usa **o mesmo app multi-tenant** do conector Microsoft, com o mesmo c
 | --- | --- | --- | --- |
 | Service principal do app adicionado em *Organization settings > Users*, nível **Stakeholder** | Existir na organização (pré-requisito para qualquer chamada) | M1 | Organization settings > Users: remover o service principal |
 | Leitura de usuários e licenças (`GET vsaex.dev.azure.com/{org}/_apis/userentitlements`) | Usuários, nível de acesso, situação da licença, data de criação e último acesso | M2, M4 | Idem |
-| Leitura do Graph do DevOps (`GET vssps.dev.azure.com/{org}/_apis/graph/groups` e `.../graph/Memberships/{grupo}`) | Grupos de segurança do próprio DevOps, membros diretos e quem é *Project Collection Administrator* ou *Project Administrator* | M2, M4 | Idem |
+| Leitura do Graph do DevOps (`GET vssps.dev.azure.com/{org}/_apis/graph/groups` e `.../graph/Memberships/{grupo}`) | Grupos de segurança do próprio DevOps, membros diretos, quem é *Project Collection Administrator* ou *Project Administrator* e os grupos do Entra aninhados nesses grupos | M2, M4 | Idem |
+| Permissão **View audit log** (*Organization settings > Permissions*, num grupo que contenha o service principal) e auditoria ligada na organização (*Organization settings > Policies > Log Audit Events*) **(opcional)** | Log de auditoria da organização na timeline (`GET auditservice.dev.azure.com/{org}/_apis/audit/auditlog`): quem mudou grupo, permissão, política ou criou PAT | M3 | Remover o service principal do grupo que tem *View audit log*. Sem essa permissão, a coleta segue e registra um aviso |
 
-Só GET passa pela allowlist nesses hosts, e o teste de escrita bloqueada cobre alterar licença, remover usuário, adicionar membro a grupo, criar grupo e criar ou revogar PAT.
+Só GET passa pela allowlist nesses hosts, e o teste de escrita bloqueada cobre alterar licença, remover usuário, adicionar membro a grupo, criar grupo, criar ou revogar PAT e criar ou apagar *stream* de auditoria. Do log de auditoria entram só metadados (ação, área, ator, IP, projeto, tipo de autenticação); o campo `data` de cada entrada não é copiado.
 
 > **A confirmar no teste em laboratório (#33):** qual o menor privilégio com que o service principal consegue listar *todos* os usuários e grupos. Se o nível Stakeholder não bastar, a opção preferida é dar permissão de leitura na coleção (*View instance-level information*) antes de qualquer grupo administrativo. **Não** adicione o service principal a *Project Collection Administrators*.
 
-**Limitações conhecidas:** só membros diretos dos grupos do DevOps são lidos. Quem é admin da coleção por um grupo do Entra aninhado no *Project Collection Administrators* ainda não aparece como privilegiado. Até isso entrar, prefira usuários diretos nesse grupo. A ligação com a pessoa é feita pelo e-mail ou login; o vínculo pelo objectId do Entra (`originId`) está planejado (#43).
+**Grupos do Entra e vínculo com a pessoa (#43):**
+
+- Quem é admin por um grupo do Entra aninhado no *Project Collection Administrators* ou num *Project Administrators* recebe o papel privilegiado. O cálculo usa os membros diretos que o conector Microsoft **do mesmo tenant** já coletou (um nível) e roda depois da coleta de qualquer um dos dois. Sem conector Microsoft desse tenant, só os membros diretos do DevOps contam.
+- Conta com origem `aad` é ligada à pessoa pela conta do Entra com o mesmo objectId (`originId`), não pelo e-mail. Se o conector Microsoft do tenant existe e o objectId não está nele, a conta fica sem pessoa (não cai para o e-mail). Sem conector Microsoft do tenant, vale o e-mail.
+- Conta `msa` (Microsoft pessoal) nunca é unificada automaticamente, mesmo com e-mail igual ao de alguém da empresa. O vínculo, se fizer sentido, é manual.
+- Enquanto o conector Microsoft do tenant não concluiu a primeira coleta, vale o e-mail. Depois dela, conta ativa com objectId que não existe no Entra vira a constatação **Conta do Azure DevOps sem identidade no Entra** (crítica se for admin).
+- **Limite:** o conector Microsoft lê membros dos primeiros 500 grupos. Grupo do Entra citado num grupo de admin do DevOps que não foi lido (ou veio sem membros) vira a constatação **Grupo do Entra em grupo de admin do DevOps sem membros lidos**, para ninguém ficar admin sem aparecer. Acima de 500 grupos do Entra num mesmo grupo de admin, só os 500 primeiros entram, com aviso na coleta.
 
 Metadados de PATs (`tokenadmin`) ficaram de fora: a API exige administrador da coleção, o que contraria o menor privilégio. Se entrar no futuro, será opcional e desligado por padrão.
 

@@ -6,6 +6,26 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.5] - 2026-12-31 — Azure DevOps completo
+
+### Adicionado
+- **Admin por grupo do Entra aninhado** (#43): quem é *Project Collection Administrator* ou *Project Administrator* por um grupo do Entra dentro desses grupos recebe o papel privilegiado na conta do DevOps ("pelo grupo do Entra X"). Usa os membros que o conector Microsoft do mesmo tenant já coletou (um nível) e é recalculado depois da coleta de qualquer um dos dois: quem sai do grupo perde o papel. A conta órfã de um admin por grupo passa a sair CRÍTICA.
+- **Vínculo pelo objectId do Entra** (#43): conta do DevOps com origem `aad` segue a pessoa da conta do Entra com o mesmo `originId`, sem olhar o e-mail. Conta `msa` (Microsoft pessoal) não é unificada automaticamente; vínculos automáticos antigos dessas contas são desfeitos.
+- **Log de auditoria do Azure DevOps na timeline** (#43): `auditservice.dev.azure.com` (só GET), normalizado em OCSF, ligado à conta pelo login e sujeito à mesma retenção da timeline. Opcional: sem *View audit log* ou com a auditoria desligada na organização, vira aviso e a coleta segue. Nova fonte `DEVOPS_AUDITORIA` nos filtros da timeline.
+
+### Segurança
+- Do log de auditoria entram só metadados; o campo `data` de cada entrada não é copiado e o mecanismo de autenticação fica só com o tipo (sem id de autorização).
+- objectId que não existe no Entra coletado não cai para o e-mail: um convidado externo ou uma conta pessoal com e-mail igual ao de alguém da empresa não é ligada à pessoa errada.
+- Teste de escrita bloqueada cobre criar e apagar *stream* de auditoria do DevOps.
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - conta do DevOps com objectId apagado no Entra perdia a pessoa e a conta órfã crítica era dada como resolvida. Agora vale o e-mail até a primeira coleta do Microsoft e, depois, entra a constatação nova **Conta do Azure DevOps sem identidade no Entra**;
+  - IP inválido, caractere de controle ou excesso de páginas na auditoria (opcional) derrubavam a coleta inteira do DevOps; agora viram aviso e o inventário é gravado;
+  - grupo do Entra não lido deixava admin invisível sem aviso: constatação nova **Grupo do Entra em grupo de admin do DevOps sem membros lidos**;
+  - nome de exibição usado como login ligava evento à conta errada;
+  - acima de 100 grupos do Entra num grupo de admin a coleta parava (agora guarda 500 e avisa);
+  - papéis derivados gravados em lotes.
+- Modelo de ameaças: T40.
+
 ## [0.2.0-alpha.4] - 2026-12-31 — vários clientes na mesma instância
 
 ### Adicionado

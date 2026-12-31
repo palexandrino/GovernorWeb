@@ -6,6 +6,7 @@
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { avaliarPostura, avaliarRecursos } from "./regras";
+import { constatacoesDevOps } from "@/lib/identidade/devops-entra";
 
 /** Valores de `clientAppUsed` do Entra que indicam autenticação legada (básica). */
 export const CLIENTES_LEGADOS = [
@@ -84,6 +85,7 @@ export async function recalcularPostura(
       dispositivos.map(({ contas: ligadas, ...d }) => ({ ...d, contaId: ligadas[0]?.conta.id ?? null, pessoaId: ligadas[0]?.conta.pessoaId ?? null })),
       agora,
     ),
+    ...(await constatacoesDevOps(tx)),
   ];
 
   for (const k of calculadas) {

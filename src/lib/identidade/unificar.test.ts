@@ -6,6 +6,49 @@ const conta = (id: string, extra: Partial<ContaParaUnificar>): ContaParaUnificar
 });
 
 describe("unificação de pessoas", () => {
+  it("âncora pelo objectId: segue a pessoa da conta do Entra, mesmo com e-mail de outra pessoa", () => {
+    const plano = planejarUnificacao(
+      [
+        conta("entra-ana", { email: "ana@empresa-demo.com.br", pessoaId: "p-ana" }),
+        conta("entra-convidado", { email: "parceiro@externo.test", tipo: "CONVIDADO", pessoaId: "p-parceiro" }),
+        // Convidado externo no DevOps com o e-mail da Ana: vai para a pessoa do convidado
+        conta("devops-ext", { email: "ana@empresa-demo.com.br", tipo: "CONVIDADO", ancoraContaId: "entra-convidado" }),
+      ],
+      [
+        { id: "p-ana", emailPrincipal: "ana@empresa-demo.com.br", matricula: null },
+        { id: "p-parceiro", emailPrincipal: "parceiro@externo.test", matricula: null },
+      ],
+    );
+    expect(plano.vinculos).toEqual([{ contaId: "devops-ext", destino: "p-parceiro" }]);
+  });
+
+  it("âncora que vira pessoa nova nesta rodada leva a conta junto", () => {
+    const plano = planejarUnificacao([conta("devops-bia", { ancoraContaId: "entra-bia" }), conta("entra-bia", { email: "bia@empresa-demo.com.br" })], []);
+    const destinoEntra = plano.vinculos.find((v) => v.contaId === "entra-bia")?.destino;
+    expect(destinoEntra).toMatch(/^nova:/);
+    expect(plano.vinculos.find((v) => v.contaId === "devops-bia")?.destino).toBe(destinoEntra);
+  });
+
+  it("âncora fora da lista (vínculo fixado à mão) e âncora em conflito", () => {
+    const fixada = planejarUnificacao([conta("devops-caio", { ancoraContaId: "entra-caio" })], [], new Map([["entra-caio", "p-caio"]]));
+    expect(fixada.vinculos).toEqual([{ contaId: "devops-caio", destino: "p-caio" }]);
+    const conflito = planejarUnificacao(
+      [conta("entra-x", { email: "x@empresa-demo.com.br", matricula: "9" }), conta("devops-x", { ancoraContaId: "entra-x", pessoaId: "p-antiga" })],
+      [{ id: "p-m", emailPrincipal: "outro@empresa-demo.com.br", matricula: "9" }],
+    );
+    expect(conflito.conflitos).toEqual(["entra-x"]);
+    expect(conflito.desvinculos).toEqual(["devops-x"]);
+  });
+
+  it("conta sem unificação automática (msa) não é ligada pelo e-mail e perde o vínculo antigo", () => {
+    const plano = planejarUnificacao(
+      [conta("msa-carla", { email: "carla@empresa-demo.com.br", pessoaId: "p-carla", semUnificacaoAutomatica: true })],
+      [{ id: "p-carla", emailPrincipal: "carla@empresa-demo.com.br", matricula: null }],
+    );
+    expect(plano.vinculos).toEqual([]);
+    expect(plano.desvinculos).toEqual(["msa-carla"]);
+  });
+
   it("une contas de fontes diferentes pelo e-mail e pela matrícula", () => {
     const plano = planejarUnificacao(
       [

@@ -21,6 +21,8 @@ const TENTATIVAS_DE_ESCRITA: ReadonlyArray<{ conector: string; metodo: string; u
   { conector: "Google: apagar device", metodo: "DELETE", url: "https://admin.googleapis.com/admin/directory/v1/customer/c/devices/mobile/d" },
   { conector: "Azure DevOps: alterar permissão", metodo: "PATCH", url: "https://vsaex.dev.azure.com/org/_apis/userentitlements/u" },
   { conector: "Azure DevOps: criar PAT", metodo: "POST", url: "https://vssps.dev.azure.com/org/_apis/tokens/pats" },
+  { conector: "Azure DevOps: criar stream de auditoria", metodo: "POST", url: "https://auditservice.dev.azure.com/org/_apis/audit/streams?daysToBackfill=0&api-version=7.1-preview.1" },
+  { conector: "Azure DevOps: apagar stream de auditoria", metodo: "DELETE", url: "https://auditservice.dev.azure.com/org/_apis/audit/streams/1?api-version=7.1-preview.1" },
   // Fase 1a: operações de escrita vizinhas das leituras que os conectores fazem
   { conector: "Entra ID: atribuir role do diretório", metodo: "POST", url: "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments", corpo: { principalId: "u", roleDefinitionId: "r", directoryScopeId: "/" } },
   { conector: "Entra ID: adicionar membro a grupo", metodo: "POST", url: "https://graph.microsoft.com/v1.0/groups/g/members/$ref", corpo: { "@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/u" } },

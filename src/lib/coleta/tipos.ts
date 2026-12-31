@@ -7,7 +7,7 @@ import { isIP } from "node:net";
 export type TipoConta = "USUARIO" | "CONVIDADO" | "SERVICO" | "APLICACAO";
 export type TipoGrupo = "SEGURANCA" | "MICROSOFT_365" | "DISTRIBUICAO" | "GOOGLE" | "OUTRO";
 export type Resultado = "SUCESSO" | "FALHA" | "DESCONHECIDO";
-export type FonteEvento = "ENTRA_LOGIN" | "ENTRA_AUDITORIA" | "GOOGLE_LOGIN" | "GOOGLE_ADMIN";
+export type FonteEvento = "ENTRA_LOGIN" | "ENTRA_AUDITORIA" | "GOOGLE_LOGIN" | "GOOGLE_ADMIN" | "DEVOPS_AUDITORIA";
 /** OCSF: 3001 Account Change, 3002 Authentication, 3005 User Access Management, 6003 API Activity. */
 export type ClasseOcsf = 3001 | 3002 | 3005 | 6003;
 export type ValorSimples = string | number | boolean | null;
@@ -37,6 +37,11 @@ export interface GrupoColetado {
   tipo: TipoGrupo;
   /** idExterno das contas membros (só contas que existem no snapshot entram na base). */
   membros: string[];
+  /**
+   * Metadados do grupo (opcional). No Azure DevOps, os grupos de administração guardam o papel
+   * e os grupos do Entra aninhados neles, para a derivação de papéis (#43).
+   */
+  dados?: { papelAdmin: { papelIdExterno: string; papelNome: string; escopo: string }; gruposEntra: { objectId: string; nome: string }[] };
 }
 
 export interface PapelColetado {

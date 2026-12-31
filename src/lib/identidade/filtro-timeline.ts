@@ -9,7 +9,7 @@
 import { isIP } from "node:net";
 import { z } from "zod";
 
-export const FONTES = ["ENTRA_LOGIN", "ENTRA_AUDITORIA", "GOOGLE_LOGIN", "GOOGLE_ADMIN"] as const;
+export const FONTES = ["ENTRA_LOGIN", "ENTRA_AUDITORIA", "GOOGLE_LOGIN", "GOOGLE_ADMIN", "DEVOPS_AUDITORIA"] as const;
 
 /** Data no formato AAAA-MM-DD (campo date do navegador). */
 const dia = z

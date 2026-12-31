@@ -84,6 +84,16 @@ export const REGRAS: Readonly<Record<string, { titulo: string; referencia: strin
     referencia: "ISO 27001 A.5.18; PCI DSS 8.2.5",
     recomendacao: "Desabilitar a conta remanescente: a pessoa já perdeu o acesso em outro sistema.",
   },
+  CONTA_SEM_IDENTIDADE_ENTRA: {
+    titulo: "Conta do Azure DevOps sem identidade no Entra",
+    referencia: "ISO 27001 A.5.18; PCI DSS 8.2.5",
+    recomendacao: "A conta aponta para um usuário que não existe mais no Entra (provavelmente apagado): remova-a da organização do DevOps ou vincule à pessoa certa.",
+  },
+  GRUPO_ADMIN_NAO_EXPANDIDO: {
+    titulo: "Grupo do Entra em grupo de admin do DevOps sem membros lidos",
+    referencia: "CIS Controls 5.4; ISO 27001 A.8.2",
+    recomendacao: "Confira os membros desse grupo no Entra: quem está nele é admin do DevOps. Se o tenant tem mais de 500 grupos, o conector pode não ter lido os membros.",
+  },
   AUTENTICACAO_LEGADA: {
     titulo: "Login por autenticação legada",
     referencia: "CISA SCuBA MS.AAD.1.1; Microsoft (bloqueio de autenticação básica)",
