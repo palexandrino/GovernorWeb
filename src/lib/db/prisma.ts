@@ -65,6 +65,32 @@ export async function comOrganizacao<T>(
 }
 
 /**
+ * Contexto de uma organização sem operador: só para a API de métricas, depois que o token foi
+ * resolvido pelo banco. Atenção: no banco, este contexto alcança o que a RLS libera só pela
+ * organização (inclusive membros, pessoas e contas). A promessa "só agregados" é garantida pelo
+ * código que roda aqui (calcularMetricas), não por policy própria; por isso a função só aceita a
+ * organização vinda de um token resolvido (`exigirToken`).
+ */
+export async function comOrganizacaoDeToken<T>(acesso: { ok: true; organizacaoId: string; tokenId: string }, fn: (tx: TransacaoOrganizacao) => Promise<T>, opcoes: { timeoutMs?: number } = {}): Promise<T> {
+  const organizacaoId = acesso.organizacaoId;
+  const org = z.uuid().parse(organizacaoId);
+  return base().$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.org_id', ${org}, true)`;
+      return fn(tx);
+    },
+    { timeout: Math.min(Math.max(opcoes.timeoutMs ?? 15_000, 1_000), 60_000), maxWait: 10_000 },
+  );
+}
+
+/** Token de API (pelo hash) → organização. Nulo se não existe, foi revogado, venceu ou o criador deixou de ser ADMIN. */
+export async function resolverTokenApi(hash: Uint8Array): Promise<{ tokenId: string; organizacaoId: string; prefixo: string } | null> {
+  const [l] = await base().$queryRaw<{ token_id: string; organizacao_id: string; prefixo: string }[]>`
+    SELECT token_id, organizacao_id, prefixo FROM token_api_resolver(${Buffer.from(hash)}::bytea)`;
+  return l ? { tokenId: l.token_id, organizacaoId: l.organizacao_id, prefixo: l.prefixo } : null;
+}
+
+/**
  * Próxima coleta da fila (de qualquer organização). Devolve só identificadores;
  * o coletor lê e grava os dados depois, dentro de `comOrganizacao`.
  */

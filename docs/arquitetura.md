@@ -108,7 +108,7 @@ flowchart LR
     end
 
     OP["👤 Operador"]
-    GRC["GRCWeb<br/>(Fase 2)"]
+    GRC["GRCWeb"]
     SIEM["Sentinel · syslog · webhook"]
 
     MS -->|"GET / consultas"| COL
@@ -245,10 +245,10 @@ Detalhes e passo a passo em [docs/implantacao-azure.md](implantacao-azure.md).
 
 O GovernorWeb mede e o GRCWeb julga. Cada métrica coletada vira evidência automática de um controle, e um desvio do valor esperado abre um achado no GRCWeb.
 
-- O GovernorWeb publica um **catálogo de métricas versionado**, por exemplo `identity.admins_without_mfa`, `identity.inactive_accounts_90d`, `identity.guests_older_than_180d`.
+- O GovernorWeb publica um **catálogo de métricas versionado** (`gw-metricas-v1`, desde a v0.2.0-alpha.8), por exemplo `identity.admins_without_mfa`, `identity.inactive_accounts_90d`, `identity.inactive_guests_90d`. Contrato completo em [api-metricas.md](api-metricas.md).
 - Cada métrica traz valor, data da coleta, escopo (organização, tenant, subscription), detalhe exportável e hash do snapshot.
 - O GRCWeb guarda o mapeamento métrica → controle e o limiar esperado. Exemplo: ISO 27001 A.5.18 e PCI DSS 8.4 → `admins_without_mfa = 0`.
-- A integração é uma API REST com token só leitura que o GRCWeb consulta. O GovernorWeb funciona sem o GRCWeb.
+- A integração é uma API REST com token só leitura que o GRCWeb consulta (`GET /api/v1/metricas`). Só agregados: nenhum dado de pessoa sai pela ponte. O GovernorWeb funciona sem o GRCWeb.
 
 Quando um controle no GRCWeb diz "conforme" e a métrica do GovernorWeb diz o contrário, a divergência aparece dos dois lados.
 

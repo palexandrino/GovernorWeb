@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector e a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável.
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável, e a **v0.2.0-alpha.8** antecipa a ponte com o GRCWeb (catálogo de métricas e API com token).
 
 ## ✨ Destaques
 
@@ -52,7 +52,7 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 | 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
 | 🧾 **Trilha de auditoria íntegra** | Log append-only com hash encadeado calculado pelo banco e âncora externa: a cada hora, a cabeça da cadeia de cada organização vai para o Log Analytics e para um Blob imutável (WORM), com alertas se a exportação parar ou divergir. A verificação recalcula a cadeia fora do banco e compara com as âncoras, então reescrever o log com os hashes recalculados, mesmo com a role dona, deixa rastro. Registra também quem consultou a atividade de quem (LGPD). |
 | 🔐 **MFA para todo operador** | Login corporativo (Entra ID ou Google, sem convidados) e TOTP próprio, com bloqueio de replay e de força bruta. |
-| 🔗 **Ponte com o GRCWeb** | Métricas de identidade e nuvem viram evidência de controle no [GRCWeb](https://github.com/palexandrino/GRCWeb). *(Fase 2)* |
+| 🔗 **Ponte com o GRCWeb** | Catálogo versionado de 14 métricas (MFA de admins, contas órfãs, inativas, credenciais vencidas, cobertura de coleta, integridade da trilha…), mapeado para ISO 27001, PCI DSS, CIS e LGPD, servido por API com token só leitura e só agregados. O [GRCWeb](https://github.com/palexandrino/GRCWeb) lê, compara com o limiar de cada controle e abre achado quando há desvio. Contrato em [docs/api-metricas.md](docs/api-metricas.md). |
 
 ## 🖥 Telas
 
@@ -103,9 +103,9 @@ A mesma pessoa com contas no Entra ID, no Google e no Azure DevOps. Desativada n
 
 <img src="docs/screenshots/13-historico-conector.png" alt="Histórico de coletas e testes de acesso de um conector" width="100%">
 
-**Configurações de privacidade** (retenção e quem pode ver a timeline):
+**Configurações**: retenção e quem pode ver a timeline (LGPD), integridade da trilha de auditoria com a última âncora externa e tokens de API da ponte com o GRCWeb:
 
-<img src="docs/screenshots/12-configuracoes.png" alt="Retenção da timeline e permissão de acesso por leitor" width="100%">
+<img src="docs/screenshots/12-configuracoes.png" alt="Configurações com retenção, acesso à timeline, integridade da trilha de auditoria e tokens de API para o GRCWeb" width="100%">
 
 </details>
 
@@ -155,7 +155,7 @@ Campanhas em que o gestor confirma ou pede revogação. A decisão fica registra
 Vários clientes ou empresas do grupo, cada um com seus tenants, sob um único painel, com os dados de cada organização isolados no banco.
 
 #### Evidência contínua para o GRC
-Em vez de um print por trimestre, o controle "administradores com MFA" é medido a cada coleta e enviado ao GRCWeb com valor, data e escopo. *(Fase 2)*
+Em vez de um print por trimestre, o controle "administradores com MFA" é medido a cada coleta e lido pelo GRCWeb com valor, data, escopo e hash do snapshot (v0.2.0-alpha.8).
 
 ### Quem faz o quê
 
@@ -184,7 +184,7 @@ flowchart LR
     end
 
     OP["👤 Operador"]
-    GRC["GRCWeb<br/>(Fase 2)"]
+    GRC["GRCWeb"]
     SIEM["Sentinel · syslog · webhook"]
 
     MS -->|"GET / consultas"| COL
@@ -396,9 +396,11 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [ ] Módulo PowerShell opcional para Exchange e Teams.
 
 ### 🔗 Fase 2 — Ponte com o GRCWeb
-- [ ] Catálogo versionado de métricas por controle, com limiar esperado.
-- [ ] Mapeamento para ISO 27001, PCI DSS, LGPD e CIS.
-- [ ] API só leitura para o GRCWeb consumir; divergência entre "conforme" e métrica aparece dos dois lados.
+- [x] Catálogo versionado de métricas por controle, com limiar sugerido (v0.2.0-alpha.8, antecipado).
+- [x] Mapeamento para ISO 27001, PCI DSS, LGPD e CIS.
+- [x] API só leitura com token por organização para o GRCWeb consumir; no GRCWeb, desvio abre achado e a divergência com o teste do controle aparece (GRCWeb v0.9.0).
+- [ ] Divergência visível também no GovernorWeb (o GRCWeb devolvendo o status do controle).
+- [ ] Métricas de nuvem (CSPM do Azure) e de M365/Google quando as etapas 1d entrarem.
 
 ### 🔭 Depois
 - [ ] Agentes de IA e identidades não humanas como classe própria.

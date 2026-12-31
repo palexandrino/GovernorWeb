@@ -5,6 +5,7 @@ import { Cabecalho, Cartao, CLASSE_LACUNA, dataHora, Selo } from "@/components/u
 import { situacaoAncora, type SituacaoAncora } from "@/lib/ancora/estado";
 import Retencao from "./Retencao";
 import AcessoTimeline from "./AcessoTimeline";
+import TokensApi, { type TokenListado } from "./TokensApi";
 
 export const metadata: Metadata = { title: "Configurações · GovernorWeb" };
 
@@ -26,7 +27,7 @@ const ANCORA = new Map<SituacaoAncora, { rotulo: string; classe?: string; texto:
 
 export default async function Configuracoes() {
   const sessao = await exigirSessao("ADMIN");
-  const { org, membros, cabeca, ancora, primeiroPendente, naSeqAncorada } = await comOrganizacao(sessao, async (tx) => {
+  const { org, membros, cabeca, ancora, primeiroPendente, naSeqAncorada, tokens } = await comOrganizacao(sessao, async (tx) => {
     const cabeca = await tx.registroAuditoria.findFirst({ orderBy: { seq: "desc" }, select: { seq: true, criadoEm: true } });
     const ancora = await tx.auditoriaAncora.findFirst({ orderBy: [{ seq: "desc" }, { exportadaEm: "desc" }], select: { seq: true, hash: true, exportadaEm: true, destinos: true } });
     const naSeqAncorada = ancora ? await tx.registroAuditoria.findFirst({ where: { seq: ancora.seq }, select: { hash: true } }) : null;
@@ -42,8 +43,25 @@ export default async function Configuracoes() {
       ancora,
       primeiroPendente,
       naSeqAncorada,
+      tokens: await tx.tokenApi.findMany({
+        orderBy: { criadoEm: "desc" },
+        take: 50,
+        select: { id: true, nome: true, prefixo: true, criadoEm: true, expiraEm: true, revogadoEm: true, ultimoUsoEm: true, criador: { select: { nome: true } } },
+      }),
     };
   });
+  const agora = new Date();
+  const tokensListados: TokenListado[] = tokens.map((t) => ({
+    id: t.id,
+    nome: t.nome,
+    prefixo: t.prefixo,
+    // Quem saiu da organização deixa de ser visível pela RLS (o token dele já foi revogado pelo banco).
+    criadoPor: t.criador?.nome ?? "ex-membro",
+    criadoEm: t.criadoEm.toISOString(),
+    expiraEm: t.expiraEm.toISOString(),
+    ultimoUsoEm: t.ultimoUsoEm?.toISOString() ?? null,
+    situacao: t.revogadoEm ? "REVOGADO" : t.expiraEm <= agora ? "VENCIDO" : "ATIVO",
+  }));
   const hex = (b: Uint8Array | null | undefined) => (b ? Buffer.from(b).toString("hex") : null);
   const situacao = situacaoAncora({
     cabecaSeq: cabeca?.seq ?? null,
@@ -51,13 +69,13 @@ export default async function Configuracoes() {
     ancoraHash: hex(ancora?.hash),
     hashAtualNaSeqAncorada: hex(naSeqAncorada?.hash),
     primeiroPendenteEm: primeiroPendente?.criadoEm ?? null,
-    agora: new Date(),
+    agora,
   });
   const textoAncora = ANCORA.get(situacao) ?? { rotulo: situacao, texto: "" };
 
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-      <Cabecalho titulo="Configurações" descricao="Privacidade da timeline (LGPD), quem pode consultá-la e a integridade da trilha de auditoria." />
+      <Cabecalho titulo="Configurações" descricao="Privacidade da timeline (LGPD), quem pode consultá-la, a integridade da trilha de auditoria e a integração com o GRCWeb." />
 
       <Cartao titulo="Retenção da timeline">
         <Retencao dias={org.retencaoEventosDias} />
@@ -97,6 +115,13 @@ export default async function Configuracoes() {
         <p className="mt-3 text-xs text-slate-500">
           Cada registro leva o hash do anterior, e o coletor guarda a cabeça da cadeia fora do banco (log da plataforma e armazenamento imutável). Este cartão lê o próprio banco: a prova de que nada foi reescrito nem cortado, inclusive por quem administra o banco, é rodar <code className="text-slate-300">npm run auditoria:verificar</code> com as âncoras guardadas fora (docs/implantacao-azure.md).
         </p>
+      </Cartao>
+
+      <Cartao titulo="Integração com o GRCWeb (tokens de API)">
+        <p className="mb-3 text-xs text-slate-400">
+          O GRCWeb lê as métricas desta organização (contagens e percentuais, sem dados de pessoas) em <code className="text-slate-300">GET /api/v1/metricas</code> com um token só leitura. O token aparece uma vez, vence sozinho, pode ser revogado a qualquer momento e para de valer se quem o criou deixar de ser administrador. Cada consulta de métricas fica na trilha de auditoria.
+        </p>
+        <TokensApi tokens={tokensListados} />
       </Cartao>
     </main>
   );
