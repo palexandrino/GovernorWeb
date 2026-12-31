@@ -52,6 +52,11 @@ export interface PapelColetado {
   atribuicao: "ATIVA" | "ELEGIVEL";
   privilegiado: boolean;
   terminaEm: Date | null;
+  /**
+   * Só no Entra: a atribuição ativa é a ativação de uma role elegível (PIM, `assignmentType`
+   * Activated). Ausente = a fonte não disse. Não é gravado; serve ao drift (M8).
+   */
+  ativacaoPim?: boolean;
 }
 
 export interface LicencaColetada {
@@ -135,6 +140,12 @@ export interface Snapshot {
    */
   tiposAplicativoLidos?: AplicativoColetado["tipo"][];
   origensDispositivoLidas?: OrigemDispositivo[];
+  /**
+   * Tipos de atribuição de role que NÃO puderam ser lidos nesta coleta (ex.: elegíveis do PIM sem
+   * licença P2). A persistência mantém as roles desse tipo como estavam e o drift não as compara:
+   * uma falha de leitura não vira "todo mundo perdeu a role" nem, na volta, "todo mundo ganhou".
+   */
+  atribuicoesNaoLidas?: PapelColetado["atribuicao"][];
   /** Partes que não puderam ser coletadas (ex.: permissão ou licença ausente). Sem dado pessoal. */
   avisos: string[];
 }

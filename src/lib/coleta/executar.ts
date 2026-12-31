@@ -24,6 +24,12 @@ import { unificarPessoas } from "@/lib/identidade/unificar";
 import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
 import { registrarDeteccoes } from "@/lib/deteccao/gravar";
+import { calcularMudancas, calcularMudancasDerivadas } from "@/lib/drift/calcular";
+import { capturarEstadoAnterior, capturarPapeisDerivados, registrarMudancas } from "@/lib/drift/gravar";
+import type { ConfigAlertas } from "@/lib/alertas/config";
+import { enfileirarAlertas, type ItemAlerta } from "@/lib/alertas/fila";
+import { entregarAlertas } from "@/lib/alertas/entregar";
+import type { ResultadoEnvio } from "@/lib/alertas/webhook";
 import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
 import type { Snapshot } from "./tipos";
 
@@ -55,6 +61,8 @@ export class ErroColetaReassumida extends Error {
 export interface Dependencias {
   fetchImpl: typeof fetch;
   agora: () => Date;
+  /** Alertas por webhook (opcional): configuração e envio. Sem isso, nada é enfileirado. */
+  alertas?: { config: ConfigAlertas; enviar: (corpo: string, id: string, agora?: Date) => Promise<ResultadoEnvio> } | null;
 }
 
 const padrao: Dependencias = { fetchImpl: fetchSomenteLeitura, agora: () => new Date() };
@@ -191,6 +199,20 @@ async function exigirAutorizacaoTx(tx: Tx, organizacaoId: string, conector: Cone
 const exigirAutorizacao = (ctx: Parameters<typeof comOrganizacao>[0], conector: ConectorAutorizavel) =>
   comOrganizacao(ctx, (tx) => exigirAutorizacaoTx(tx, ctx.organizacaoId, conector));
 
+/**
+ * Entrega os alertas pendentes da organização, depois do commit da coleta. Falha aqui não muda o
+ * resultado da coleta: o alerta fica na fila para a próxima rodada.
+ */
+async function entregarPendentes(ctx: Parameters<typeof comOrganizacao>[0], deps: Dependencias) {
+  if (!deps.alertas) return;
+  try {
+    const r = await entregarAlertas((fn) => comOrganizacao(ctx, fn), ctx.organizacaoId, deps.alertas.config, deps.alertas.enviar, deps.agora);
+    if (r.enviados || r.falhas) log.info("alertas entregues", { organizacaoId: ctx.organizacaoId, ...r });
+  } catch (erro) {
+    log.erro("falha ao entregar alertas", { organizacaoId: ctx.organizacaoId, erro: erro instanceof Error ? erro.name : "desconhecido" });
+  }
+}
+
 export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao): Promise<"CONCLUIDA" | "FALHOU"> {
   const ctx = { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId };
   const inicio = Date.now();
@@ -244,14 +266,36 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
         // De novo na gravação: a autorização pode ter sido revogada durante a leitura da fonte.
         await exigirAutorizacaoTx(tx, coleta.organizacaoId, conector, true);
         const agora = deps.agora();
+        // Drift (M8): estado de antes, lido antes de gravar o snapshot. A primeira coleta é a linha de base.
+        const anterior = await capturarEstadoAnterior(tx, coleta.conectorId);
+        const derivadosAntes = await capturarPapeisDerivados(tx);
         const paraDeteccao: { eventos?: EventoParaDeteccao[] } = {};
         const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora, paraDeteccao);
         const { conflitos, ...unificacao } = await unificarPessoas(tx, coleta.organizacaoId);
         // Depende do DevOps e do Entra juntos: roda depois da coleta de qualquer um dos dois.
         await derivarPapeisViaGruposEntra(tx, coleta.organizacaoId, agora);
+        const derivadas = calcularMudancasDerivadas(derivadosAntes, await capturarPapeisDerivados(tx));
         const postura = await recalcularPostura(tx, coleta.organizacaoId, agora, new Set(conflitos));
         // Detecções (M12) sobre os eventos desta coleta, em memória (o coletor não lê a timeline).
         const deteccoes = await registrarDeteccoes(tx, coleta.organizacaoId, paraDeteccao.eventos ?? []);
+        const mudancas = await registrarMudancas(tx, {
+          organizacaoId: coleta.organizacaoId,
+          conectorId: coleta.conectorId,
+          coletaId: coleta.coletaId,
+          mudancas: calcularMudancas(anterior, snapshot, { linhaDeBase: conector.ultimaColetaEm === null }),
+        });
+        // Roles derivadas de grupos do Entra: gravadas no conector do DevOps a que pertencem.
+        for (const [conectorDevOps, lista] of derivadas) {
+          const r = await registrarMudancas(tx, { organizacaoId: coleta.organizacaoId, conectorId: conectorDevOps, coletaId: coleta.coletaId, mudancas: lista });
+          mudancas.gravadas.push(...r.gravadas);
+          mudancas.descartadas += r.descartadas;
+        }
+        // Alertas na mesma transação (outbox): se a coleta falhar, nada é enfileirado.
+        const itensAlerta: ItemAlerta[] = [
+          ...deteccoes.gravadas.map((d) => ({ origem: "DETECCAO" as const, referenciaId: d.id, categoria: d.regra, severidade: d.severidade })),
+          ...mudancas.gravadas.map((m) => ({ origem: "MUDANCA" as const, referenciaId: m.id, categoria: m.tipo, severidade: m.severidade })),
+        ];
+        const alertasEnfileirados = await enfileirarAlertas(tx, coleta.organizacaoId, itensAlerta, deps.alertas?.config ?? null);
         const [{ apagados } = { apagados: 0n }] = await tx.$queryRaw<{ apagados: bigint }[]>`SELECT evento_aplicar_retencao() AS apagados`;
         const resumo = {
           ...gravado,
@@ -260,6 +304,9 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           constatacoesAbertas: postura.abertas,
           constatacoesResolvidas: postura.resolvidas,
           deteccoesNovas: deteccoes.novas,
+          mudancas: mudancas.gravadas.length,
+          mudancasDescartadas: mudancas.descartadas,
+          alertasEnfileirados,
           eventosExpirados: Number(apagados),
           duracaoSegundos: Math.round((Date.now() - inicio) / 1000),
           avisos: snapshot.avisos.slice(0, 10).join("; ").slice(0, 1000),
@@ -272,12 +319,13 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           acao: "COLETA_CONCLUIDA",
           alvoTipo: "conector",
           alvoId: coleta.conectorId,
-          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas, deteccoes: deteccoes.novas, origem, coletaId: coleta.coletaId },
+          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas, deteccoes: deteccoes.novas, mudancas: mudancas.gravadas.length, origem, coletaId: coleta.coletaId },
         });
       },
       { timeoutMs: 300_000 },
     );
     log.info("coleta concluída", { coletaId: coleta.coletaId, conectorId: coleta.conectorId });
+    await entregarPendentes(ctx, deps);
     return "CONCLUIDA";
   } catch (erro) {
     if (erro instanceof ErroColetaReassumida) {

@@ -247,22 +247,33 @@ export async function coletarGoogle(
   }
 
   // ── Roles de administrador ────────────────────────────────────────────────
+  // Sem roles ou sem atribuições, as roles ativas desta coleta são parciais (só Super Admin, pelo
+  // campo isAdmin): a persistência mantém as anteriores e o drift não compara (atribuicoesNaoLidas).
+  let rolesLidas = false;
+  let atribuicoesLidas = false;
   const roles = await opcional(
     avisos,
     "roles de administrador",
-    () => cliente.listar<{ roleId?: string; roleName?: string; isSuperAdminRole?: boolean }>("/admin/directory/v1/customer/my_customer/roles?maxResults=100", "items", "roles"),
+    async () => {
+      const r = await cliente.listar<{ roleId?: string; roleName?: string; isSuperAdminRole?: boolean }>("/admin/directory/v1/customer/my_customer/roles?maxResults=100", "items", "roles");
+      rolesLidas = true;
+      return r;
+    },
     [],
   );
   const role = new Map(roles.filter((r) => r.roleId).map((r) => [String(r.roleId), r]));
   const atribuicoes = await opcional(
     avisos,
     "atribuições de roles",
-    () =>
-      cliente.listar<{ roleId?: string; assignedTo?: string; scopeType?: string; orgUnitId?: string }>(
+    async () => {
+      const r = await cliente.listar<{ roleId?: string; assignedTo?: string; scopeType?: string; orgUnitId?: string }>(
         "/admin/directory/v1/customer/my_customer/roleassignments?maxResults=200",
         "items",
         "atribuições de roles",
-      ),
+      );
+      atribuicoesLidas = true;
+      return r;
+    },
     [],
   );
   const papeis: PapelColetado[] = [];
@@ -360,6 +371,7 @@ export async function coletarGoogle(
     eventos,
     dispositivos,
     origensDispositivoLidas: dispositivos ? ["GOOGLE_MOVEL", "GOOGLE_CHROMEOS"] : undefined,
+    ...(rolesLidas && atribuicoesLidas ? {} : { atribuicoesNaoLidas: ["ATIVA" as const] }),
     avisos,
   };
 }

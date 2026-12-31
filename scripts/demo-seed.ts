@@ -16,6 +16,9 @@ import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
 import { registrarDeteccoes } from "@/lib/deteccao/gravar";
 import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
+import { calcularMudancas } from "@/lib/drift/calcular";
+import { capturarEstadoAnterior, registrarMudancas } from "@/lib/drift/gravar";
+import { enfileirarAlertas } from "@/lib/alertas/fila";
 import type { AplicativoColetado, ContaColetada, DispositivoColetado, EventoColetado, Snapshot } from "@/lib/coleta/tipos";
 
 const agora = new Date();
@@ -245,8 +248,24 @@ async function main() {
     avisos: [],
   };
 
+  // Coleta anterior do Entra (linha de base do drift): o Bruno ainda tinha MFA e não era User
+  // Administrator, a Carla estava desabilitada, a Fernanda era Exchange Administrator e o app de BI
+  // não tinha a credencial nova.
+  const snapMsAnterior: Snapshot = {
+    ...snapMs,
+    contas: snapMs.contas.map((c) => (c.idExterno === "ms-bruno" ? { ...c, mfaRegistrado: true, mfaMetodos: ["microsoftAuthenticatorPush"] } : c.idExterno === "ms-carla" ? { ...c, habilitada: false } : c)),
+    papeis: [
+      ...snapMs.papeis.filter((p) => !(p.contaIdExterno === "ms-bruno" && p.papelIdExterno === USR)),
+      { contaIdExterno: "ms-fernanda", papelIdExterno: "29232cdf-9323-42fd-ade2-1d097af3e4de", papelNome: "Exchange Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+    ],
+    aplicativos: aplicativosMs.map((a) => ({ ...a, credenciais: a.credenciais.filter((c) => c.idExterno !== "s-bi") })),
+    eventos: [],
+  };
+
   // Coletor: o que vem da coleta.
   const postura = await comoColetor(() => comOrganizacao(ctx, async (tx) => {
+    await persistirSnapshot(tx, org, ms.id, snapMsAnterior, new Date(agora.getTime() - 2 * 86_400_000));
+    const anterior = await capturarEstadoAnterior(tx, ms.id);
     const eventosMs: { eventos?: EventoParaDeteccao[] } = {};
     await persistirSnapshot(tx, org, ms.id, snapMs, agora, eventosMs);
     await persistirSnapshot(tx, org, gg.id, snapGg, agora);
@@ -254,9 +273,24 @@ async function main() {
     await unificarPessoas(tx, org);
     await derivarPapeisViaGruposEntra(tx, org, agora);
     const p = await recalcularPostura(tx, org, agora);
-    await registrarDeteccoes(tx, org, eventosMs.eventos ?? []);
+    const deteccoes = await registrarDeteccoes(tx, org, eventosMs.eventos ?? []);
+    const mudancas = await registrarMudancas(tx, { organizacaoId: org, conectorId: ms.id, coletaId: null, mudancas: calcularMudancas(anterior, snapMs, { linhaDeBase: false }) });
+    // Alertas como o coletor enfileiraria com um webhook configurado (severidade alta ou mais).
+    const configDemo = { url: new URL("https://alertas.exemplo.test/webhook"), segredo: null, severidadeMinima: "ALTA" as const, urlPublica: null };
+    await enfileirarAlertas(tx, org, [
+      ...deteccoes.gravadas.map((d) => ({ origem: "DETECCAO" as const, referenciaId: d.id, categoria: d.regra, severidade: d.severidade })),
+      ...mudancas.gravadas.map((m) => ({ origem: "MUDANCA" as const, referenciaId: m.id, categoria: m.tipo, severidade: m.severidade })),
+    ], configDemo);
+    // Entregues, menos o último, que espera nova tentativa (o receptor demorou a responder).
+    const fila = await tx.alertaSaida.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true } });
+    for (const [i, a] of fila.entries()) {
+      await tx.alertaSaida.update({
+        where: { id: a.id },
+        data: i < fila.length - 1 ? { estado: "ENVIADO", tentativas: 1, enviadoEm: agora } : { tentativas: 1, ultimoErro: "tempo esgotado", proximaTentativaEm: new Date(agora.getTime() + 5 * 60_000) },
+      });
+    }
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.1')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.2')`;
     return p;
   }, { timeoutMs: 120_000 }));
 

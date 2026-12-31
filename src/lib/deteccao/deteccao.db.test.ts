@@ -305,3 +305,18 @@ describe("isolamento e retenção", () => {
     expect(await naOrganizacao(coletor, org, null, "SELECT conta_id FROM deteccao_ultimo_login")).toHaveLength(0);
   });
 });
+
+describe("detecções para os alertas", () => {
+  it("o mesmo evento disparando duas regras devolve as duas detecções", async () => {
+    const doBruno = (id: string, quando: Date, pais: string, resultado: "SUCESSO" | "FALHA" = "SUCESSO", codigo = 0): EventoColetado => ({
+      ...login(id, quando, pais, resultado, codigo), atorIdExterno: "bruno-id", atorLogin: "bruno@demo.example",
+    });
+    // Login na Rússia, 10 senhas erradas e o sucesso no Brasil 12 minutos depois: o mesmo evento
+    // fecha a força bruta e é viagem impossível (mesma chave nas duas regras).
+    const falhas = Array.from({ length: 10 }, (_, i) => doBruno(`bf-${i}`, min(151 + i), "BR", "FALHA", 50126));
+    const r = await coletar([doBruno("bf-ru", min(150), "RU"), ...falhas, doBruno("bf-ok", min(162), "BR")]);
+    const regras = await naOrganizacao<{ regra: string }>(app, org, admin, "SELECT regra FROM deteccao WHERE chave LIKE '%:bf-ok' ORDER BY regra");
+    expect(regras.map((x) => x.regra)).toEqual(["FORCA_BRUTA_SUCESSO", "VIAGEM_IMPOSSIVEL"]);
+    expect(r.gravadas.map((g) => g.regra).sort()).toEqual(["FORCA_BRUTA_SUCESSO", "VIAGEM_IMPOSSIVEL"]);
+  });
+});

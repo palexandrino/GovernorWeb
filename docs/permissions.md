@@ -10,7 +10,7 @@ Regra geral: **só leitura**. Nenhuma permissão listada permite criar, alterar 
 | --- | --- | --- | --- |
 | `User.Read.All` | Usuários, convidados, situação, cargo, matrícula e licenças atribuídas | M2 | Entra ID > Enterprise applications > GovernorWeb > Permissions (ou remover o app do tenant) |
 | `Group.Read.All` | Grupos e membros | M2 | Idem |
-| `RoleManagement.Read.Directory` | Roles do diretório atribuídas (ativas) | M2, M4 | Idem |
+| `RoleManagement.Read.Directory` | Roles do diretório atribuídas (ativas). Desde a v0.3.0-alpha.2, também quais atribuições ativas são ativação do PIM (`roleAssignmentScheduleInstances`, `assignmentType` Activated; sem Entra ID P2 o conector segue sem essa informação), para o drift não tratar cada ativação como role nova. Sem permissão nova | M2, M4, M8 | Idem |
 | `RoleEligibilitySchedule.Read.Directory` | Roles elegíveis no PIM (opcional; exige Entra ID P2) | M2, M4 | Idem |
 | `AuditLog.Read.All` | Último login (`signInActivity`), relatório de registro de MFA, logs de login e auditoria do diretório (exige Entra ID P1 para logins). Desde a v0.3.0-alpha.1, os mesmos logs alimentam as detecções (role atribuída e permissões de consentimento vêm da auditoria), sem permissão nova | M2, M3, M4, M12 | Idem |
 | `Organization.Read.All` | Nomes das licenças (`subscribedSkus`) | M2 | Idem |

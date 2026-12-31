@@ -29,6 +29,8 @@ model Organizacao {
   eventos      Evento[]
   constatacoes Constatacao[]
   deteccoes    Deteccao[]
+  mudancas     Mudanca[]
+  alertas      AlertaSaida[]
 
   @@map("organizacao")
 }
@@ -122,6 +124,7 @@ model Conector {
   coletas      Coleta[]
   constatacoes Constatacao[]
   deteccoes    Deteccao[]
+  mudancas     Mudanca[]
 
   @@unique([organizacaoId, tipo, identificadorExterno])
   @@unique([organizacaoId, id])
@@ -179,6 +182,7 @@ model Conta {
   licencas     Licenca[]
   constatacoes Constatacao[]
   deteccoes    Deteccao[]
+  mudancas     Mudanca[]
 
   @@unique([conectorId, idExterno])
   @@unique([organizacaoId, id], map: "conta_org_id_unico")
@@ -444,6 +448,52 @@ model DeteccaoUltimoLogin {
   @@map("deteccao_ultimo_login")
 }
 
+/// Mudança entre duas coletas (drift, M8). O coletor grava (gera o id); qualquer membro lê.
+model Mudanca {
+  id            String    @id @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  conectorId    String    @map("conector_id") @db.Uuid
+  coletaId      String?   @map("coleta_id") @db.Uuid
+  tipo          String
+  severidade    String
+  chave         String
+  titulo        String
+  contaId       String?   @map("conta_id") @db.Uuid
+  aplicativoId  String?   @map("aplicativo_id") @db.Uuid
+  detalhes      Json      @default(dbgenerated("'{}'::jsonb"))
+  // padrão no banco: o coletor não grava a data (grant por coluna)
+  detectadaEm   DateTime  @default(dbgenerated("now()")) @map("detectada_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  conector    Conector    @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+  conta       Conta?      @relation(fields: [organizacaoId, contaId], references: [organizacaoId, id], onDelete: Cascade)
+  aplicativo  Aplicativo? @relation(fields: [organizacaoId, aplicativoId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@unique([organizacaoId, chave])
+  @@map("mudanca")
+}
+
+/// Fila de saída dos alertas (outbox). Sem dado pessoal: origem, categoria, severidade e id do registro.
+model AlertaSaida {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId      String    @map("organizacao_id") @db.Uuid
+  origem             String
+  referenciaId       String    @map("referencia_id") @db.Uuid
+  categoria          String
+  severidade         String
+  criadoEm           DateTime  @default(dbgenerated("now()")) @map("criado_em") @db.Timestamptz(6)
+  estado             String    @default(dbgenerated("'PENDENTE'::text"))
+  tentativas         Int       @default(dbgenerated("0"))
+  proximaTentativaEm DateTime  @default(dbgenerated("now()")) @map("proxima_tentativa_em") @db.Timestamptz(6)
+  enviadoEm          DateTime? @map("enviado_em") @db.Timestamptz(6)
+  ultimoErro         String?   @map("ultimo_erro")
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+
+  @@unique([organizacaoId, origem, referenciaId])
+  @@map("alerta_saida")
+}
+
 /// Heartbeat das instâncias do coletor (metadado operacional global, sem dado de organização).
 model ColetorInstancia {
   instancia  String   @id
@@ -471,6 +521,7 @@ model Aplicativo {
 
   conector    Conector               @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
   credenciais CredencialAplicativo[]
+  mudancas    Mudanca[]
 
   @@unique([conectorId, idExterno])
   @@unique([organizacaoId, id])

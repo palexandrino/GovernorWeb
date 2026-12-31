@@ -59,6 +59,14 @@ param googleSaKeyPem string = ''
 @description('Audiência do provedor do pool de federação do Google. Com ela, o coletor não usa chave (recomendado).')
 param googleWifAudience string = ''
 
+@secure()
+@description('URL do webhook de alertas (opcional). Fica só no Key Vault e só o coletor lê.')
+param alertaWebhookUrl string = ''
+
+@secure()
+@description('Chave da assinatura HMAC dos alertas (opcional, recomendada).')
+param alertaWebhookSegredo string = ''
+
 var comColetor = !empty(coletorPrincipalId)
 var comMicrosoft = comColetor && !empty(msClientId)
 var comGoogle = comColetor && !empty(googleSaEmail)
@@ -163,6 +171,22 @@ resource segredoGoogleKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (c
   properties: { value: googleSaKeyPem, contentType: 'application/x-pem-file' }
 }
 
+// Alertas por webhook (opcional): a URL pode carregar token (Teams, Slack), por isso é segredo.
+var comAlerta = comColetor && !empty(alertaWebhookUrl)
+var comAlertaAssinatura = comAlerta && !empty(alertaWebhookSegredo)
+
+resource segredoAlertaUrl 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comAlerta) {
+  parent: cofre
+  name: 'gw-alerta-webhook-url'
+  properties: { value: alertaWebhookUrl }
+}
+
+resource segredoAlertaChave 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comAlertaAssinatura) {
+  parent: cofre
+  name: 'gw-alerta-webhook-segredo'
+  properties: { value: alertaWebhookSegredo }
+}
+
 // ─── Quem lê o quê (Key Vault Secrets User no escopo de cada segredo) ─────────
 
 var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
@@ -182,7 +206,9 @@ var segredosColetor = concat(
   comColetor ? ['database-url-coletor'] : [],
   comMicrosoft ? ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'] : [],
   comGoogle ? ['gw-google-sa-email'] : [],
-  comGoogleChave ? ['gw-google-sa-key-pem'] : []
+  comGoogleChave ? ['gw-google-sa-key-pem'] : [],
+  comAlerta ? ['gw-alerta-webhook-url'] : [],
+  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : []
 )
 
 resource refWeb 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = [

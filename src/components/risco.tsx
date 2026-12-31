@@ -104,3 +104,36 @@ export function Evidencia({ detalhes }: { detalhes: unknown }) {
     </dl>
   );
 }
+
+/** Rótulos dos detalhes de uma mudança (drift). */
+const ROTULO_DETALHE_MUDANCA = new Map(Object.entries({
+  papel: "Role",
+  escopo: "Escopo",
+  atribuicao: "Atribuição",
+  tipoConta: "Tipo de conta",
+  tipoCredencial: "Tipo de credencial",
+  nomeCredencial: "Nome da credencial",
+  aplicativoNovo: "Aplicativo novo",
+  expiraEm: "Expira em",
+}));
+
+export function DetalhesMudanca({ detalhes }: { detalhes: unknown }) {
+  if (!detalhes || typeof detalhes !== "object") return null;
+  const itens = Object.entries(detalhes as Record<string, unknown>).flatMap(([k, v]) => {
+    const rotulo = ROTULO_DETALHE_MUDANCA.get(k);
+    if (!rotulo || v === null || v === undefined || v === "") return [];
+    const texto = typeof v === "boolean" ? (v ? "sim" : "não") : k === "expiraEm" && typeof v === "string" ? v.slice(0, 10) : String(v);
+    return [[rotulo, texto.length > 120 ? `${texto.slice(0, 120)}…` : texto] as const];
+  });
+  if (itens.length === 0) return null;
+  return (
+    <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
+      {itens.map(([r, t]) => (
+        <div key={r} className="flex gap-1">
+          <dt>{r}:</dt>
+          <dd className="text-slate-300">{t}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

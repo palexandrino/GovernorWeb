@@ -111,10 +111,20 @@ export async function persistirSnapshot(
   for (const lote of emLotes(associacoes)) await tx.contaGrupo.createMany({ data: lote, skipDuplicates: true });
 
   // ── Roles e licenças (substituídas) ───────────────────────────────────────
-  await tx.papelAtribuido.deleteMany({ where: { contaId: { in: idsContasInternos } } });
+  // Tipo de atribuição que a coleta não conseguiu ler: as roles desse tipo ficam como estavam. A
+  // leitura parcial (ex.: Super Admin pelo isAdmin no Google) só entra para a conta sem nenhuma.
+  const naoLidas = snapshot.atribuicoesNaoLidas ?? [];
+  await tx.papelAtribuido.deleteMany({ where: { contaId: { in: idsContasInternos }, ...(naoLidas.length ? { atribuicao: { notIn: naoLidas } } : {}) } });
+  const mantidas = naoLidas.length
+    ? new Set(
+        (await tx.papelAtribuido.findMany({ where: { contaId: { in: idsContasInternos }, atribuicao: { in: naoLidas } }, select: { contaId: true, atribuicao: true } })).map(
+          (m) => `${m.contaId}|${m.atribuicao}`,
+        ),
+      )
+    : new Set<string>();
   const papeis = snapshot.papeis.flatMap((p) => {
     const contaId = idConta.get(p.contaIdExterno);
-    return contaId
+    return contaId && !mantidas.has(`${contaId}|${p.atribuicao}`)
       ? [{ organizacaoId, contaId, papelIdExterno: p.papelIdExterno, papelNome: p.papelNome, escopo: p.escopo, atribuicao: p.atribuicao, privilegiado: p.privilegiado, terminaEm: p.terminaEm, coletadoEm: agora }]
       : [];
   });

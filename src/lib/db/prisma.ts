@@ -98,6 +98,28 @@ export async function comOrganizacaoDeToken<T>(acesso: { ok: true; organizacaoId
   );
 }
 
+/**
+ * Contexto de uma organização sem operador, só para a entrega de alertas no laço do coletor (a
+ * organização vem de `alerta_organizacoes_pendentes()`). A role do coletor só alcança a fila de
+ * alertas com esse contexto; nada roda em nome de pessoa.
+ */
+export async function comOrganizacaoDoColetor<T>(organizacaoId: string, fn: (tx: TransacaoOrganizacao) => Promise<T>): Promise<T> {
+  const org = z.uuid().parse(organizacaoId);
+  return base().$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.org_id', ${org}, true)`;
+      return fn(tx);
+    },
+    { timeout: 15_000, maxWait: 10_000 },
+  );
+}
+
+/** Organizações com alerta pendente vencido (função do banco; só o coletor executa). */
+export async function organizacoesComAlertaPendente(): Promise<string[]> {
+  const linhas = await base().$queryRaw<{ organizacao_id: string }[]>`SELECT organizacao_id FROM alerta_organizacoes_pendentes() AS organizacao_id`;
+  return linhas.map((l) => l.organizacao_id);
+}
+
 /** Token de API (pelo hash) → organização. Nulo se não existe, foi revogado, venceu ou o criador deixou de ser ADMIN. */
 export async function resolverTokenApi(hash: Uint8Array): Promise<{ tokenId: string; organizacaoId: string; prefixo: string } | null> {
   const [l] = await base().$queryRaw<{ token_id: string; organizacao_id: string; prefixo: string }[]>`

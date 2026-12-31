@@ -127,6 +127,8 @@ export const rotasMicrosoft: Rotas = {
   },
   // Sem licença P2: o PIM responde 403 e a coleta segue com aviso.
   "GET graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilitySchedules": { status: 403, corpo: { error: { code: "Forbidden" } } },
+  // Sem P2, o PIM costuma responder 400 (licença exigida): o conector segue sem a informação.
+  "GET graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances": { status: 400, corpo: { error: { code: "AadPremiumLicenseRequired" } } },
   "GET graph.microsoft.com/v1.0/auditLogs/signIns": {
     corpo: {
       value: [

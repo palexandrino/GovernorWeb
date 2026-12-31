@@ -5,6 +5,7 @@ import { comOrganizacao } from "@/lib/db/prisma";
 import { Cartao, Selo, SeloColetor, SeloLacuna, SeloSeveridade, Vazio, dataHora, ROTULO_CONECTOR } from "@/components/ui";
 import { avaliarLacuna, estadoColetor } from "@/lib/coleta/operacao";
 import { calcularRiscos } from "@/lib/risco/calcular";
+import { contarMudancasPorTipo } from "@/lib/drift/consulta";
 
 export const metadata: Metadata = { title: "Visão geral · GovernorWeb" };
 
@@ -43,15 +44,17 @@ export default async function VisaoGeral() {
       tx.dispositivo.count({ where: { habilitado: { not: false }, OR: [{ criptografado: false }, { conformidade: "NAO_CONFORME" }] } }),
     ]);
     // Fase 1c: detecções (só contagem, sem evidência) e pessoas com score alto ou crítico.
-    const [deteccoes, riscos] = await Promise.all([
+    const [deteccoes, riscos, mudancas] = await Promise.all([
       tx.$queryRaw<{ severidade: string; n: bigint }[]>`SELECT severidade, sum(n)::bigint AS n FROM deteccao_contagem_por_pessoa(now() - interval '30 days') GROUP BY severidade`,
       calcularRiscos(tx),
+      contarMudancasPorTipo(tx, 7),
     ]);
     const emRisco = [...riscos.values()].filter((r) => r.faixa === "ALTO" || r.faixa === "CRITICO");
     return {
       pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal, aplicativos, credenciaisAtencao, dispositivos, dispositivosRisco,
       deteccoes: new Map(deteccoes.map((d) => [d.severidade, Number(d.n)])),
       emRisco: { total: emRisco.length, criticos: emRisco.filter((r) => r.faixa === "CRITICO").length },
+      mudancas: new Map(mudancas.map((m) => [m.tipo, m._count._all])),
     };
   });
 
@@ -62,6 +65,7 @@ export default async function VisaoGeral() {
   const contagem = new Map(dados.porSeveridade.map((g) => [g.severidade, g._count]));
   const totalAbertas = [...contagem.values()].reduce((a, b) => a + b, 0);
   const totalDeteccoes = [...dados.deteccoes.values()].reduce((a, b) => a + b, 0);
+  const totalMudancas = [...dados.mudancas.values()].reduce((a, b) => a + b, 0);
   const cartoes = [
     { titulo: "Pessoas", valor: dados.pessoas, nota: "Identidades unificadas entre as fontes", href: "/pessoas" },
     { titulo: "Contas", valor: dados.contas, nota: `${dados.conectores.length} ${dados.conectores.length === 1 ? "fonte conectada" : "fontes conectadas"}`, href: "/conectores" },
@@ -71,11 +75,12 @@ export default async function VisaoGeral() {
     { titulo: "Devices", valor: dados.dispositivos, nota: dados.dispositivosRisco ? `${dados.dispositivosRisco} sem criptografia ou fora de conformidade` : "Nenhum com risco apontado", href: "/dispositivos" },
     { titulo: "Detecções (30 dias)", valor: totalDeteccoes, nota: totalDeteccoes ? `${dados.deteccoes.get("CRITICA") ?? 0} críticas · ${dados.deteccoes.get("ALTA") ?? 0} altas` : "Nenhum sinal de ataque nos logs", href: "/deteccoes" },
     { titulo: "Pessoas em risco alto", valor: dados.emRisco.total, nota: dados.emRisco.total ? `${dados.emRisco.criticos} em risco crítico` : "Nenhuma com score acima de 50", href: "/pessoas?ordem=risco" },
+    { titulo: "Mudanças (7 dias)", valor: totalMudancas, nota: totalMudancas ? notaMudancas(dados.mudancas.get("PRIVILEGIO_CONCEDIDO") ?? 0, dados.mudancas.get("MFA_REMOVIDO") ?? 0) : "Nada mudou desde as coletas anteriores", href: "/mudancas?dias=7" },
   ];
 
   return (
     <main className="mx-auto max-w-6xl space-y-8 px-6 py-10">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cartoes.map((c) => (
           <Link key={c.titulo} href={c.href} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 transition-colors hover:border-slate-600">
             <p className="text-xs font-semibold uppercase tracking-wider text-marca-400">{c.titulo}</p>
@@ -144,4 +149,11 @@ export default async function VisaoGeral() {
       </div>
     </main>
   );
+}
+
+/** Resumo do card de mudanças, com plural certo ("1 role concedida", "2 roles concedidas"). */
+function notaMudancas(concedidas: number, mfaRemovido: number): string {
+  const roles = concedidas === 1 ? "1 role privilegiada concedida" : `${concedidas} roles privilegiadas concedidas`;
+  const mfa = mfaRemovido === 1 ? "1 conta perdeu o MFA" : `${mfaRemovido} contas perderam o MFA`;
+  return `${roles} · ${mfa}`;
 }

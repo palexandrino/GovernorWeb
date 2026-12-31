@@ -64,6 +64,7 @@ Definição de cada métrica: código, título, descrição, unidade, direção 
 | `threats.detections_untriaged_24h` | contagem | = 0 | ISO A.5.25 · PCI 10.4.3 · CIS 8.11 |
 | `threats.high_severity_detections_30d` | contagem | — | ISO A.8.16 · CIS 13.1 |
 | `identity.high_risk_people` | contagem | — | ISO A.8.2 · A.8.16 |
+| `identity.privileged_role_grants_30d` | contagem | — | ISO A.8.2 · CIS 5.4 · PCI 7.2.2 |
 | `platform.collection_coverage` | percentual | ≥ 100 | ISO A.8.16 · PCI 10.7.2 |
 | `platform.audit_chain_integrity` | booleano (1/0) | = 1 | ISO A.8.15 · PCI 10.3.4 |
 

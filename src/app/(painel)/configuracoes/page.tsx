@@ -8,6 +8,7 @@ import TestemunhaAncora from "./TestemunhaAncora";
 import Retencao from "./Retencao";
 import AcessoTimeline from "./AcessoTimeline";
 import TokensApi, { type TokenListado } from "./TokensApi";
+import { resumoAlertas } from "@/lib/drift/consulta";
 
 export const metadata: Metadata = { title: "Configurações · GovernorWeb" };
 
@@ -29,7 +30,7 @@ const ANCORA = new Map<SituacaoAncora, { rotulo: string; classe?: string; texto:
 
 export default async function Configuracoes() {
   const sessao = await exigirSessao("ADMIN");
-  const { org, membros, cabeca, ancora, primeiroPendente, naSeqAncorada, tokens } = await comOrganizacao(sessao, async (tx) => {
+  const { org, membros, cabeca, ancora, primeiroPendente, naSeqAncorada, tokens, alertas } = await comOrganizacao(sessao, async (tx) => {
     const cabeca = await tx.registroAuditoria.findFirst({ orderBy: { seq: "desc" }, select: { seq: true, criadoEm: true } });
     const ancora = await tx.auditoriaAncora.findFirst({ orderBy: [{ seq: "desc" }, { exportadaEm: "desc" }], select: { seq: true, hash: true, exportadaEm: true, destinos: true } });
     const naSeqAncorada = ancora ? await tx.registroAuditoria.findFirst({ where: { seq: ancora.seq }, select: { hash: true } }) : null;
@@ -50,8 +51,10 @@ export default async function Configuracoes() {
         take: 50,
         select: { id: true, nome: true, prefixo: true, criadoEm: true, expiraEm: true, revogadoEm: true, ultimoUsoEm: true, criador: { select: { nome: true } } },
       }),
+      alertas: await resumoAlertas(tx),
     };
   });
+  const totalAlertas = [...alertas.porEstado.values()].reduce((a, b) => a + b, 0);
   const agora = new Date();
   const tokensListados: TokenListado[] = tokens.map((t) => ({
     id: t.id,
@@ -120,6 +123,21 @@ export default async function Configuracoes() {
         </Suspense>
         <p className="mt-3 text-xs text-slate-500">
           Cada registro leva o hash do anterior, e o coletor guarda a cabeça da cadeia fora do banco (log da plataforma e armazenamento imutável). O selo do alto lê o próprio banco; a conferência independente lê as âncoras direto do armazenamento, com a identidade da web e só leitura, e recalcula a cadeia sem funções do banco. A prova também contra quem administra o banco inteiro continua sendo <code className="text-slate-300">npm run auditoria:verificar</code> com as âncoras guardadas fora (docs/implantacao-azure.md).
+        </p>
+      </Cartao>
+
+      <Cartao titulo="Alertas por webhook" acao={totalAlertas ? <Selo classe={alertas.porEstado.get("FALHOU") ? CLASSE_LACUNA.get("CRITICO") : CLASSE_LACUNA.get("OK")}>{alertas.porEstado.get("FALHOU") ? "Há alertas que não chegaram" : "Entregando"}</Selo> : <Selo>Sem alertas na fila</Selo>}>
+        {totalAlertas ? (
+          <dl className="grid gap-3 text-sm sm:grid-cols-4">
+            <div><dt className="text-xs text-slate-500">Enviados (30 dias)</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("ENVIADO") ?? 0}</dd></div>
+            <div><dt className="text-xs text-slate-500">Aguardando nova tentativa</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("PENDENTE") ?? 0}</dd></div>
+            <div><dt className="text-xs text-slate-500">Desistidos (5 tentativas)</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("FALHOU") ?? 0}</dd></div>
+            <div><dt className="text-xs text-slate-500">Último envio</dt><dd className="text-slate-200">{alertas.ultimoEnviado ? dataHora(alertas.ultimoEnviado) : "—"}</dd></div>
+          </dl>
+        ) : null}
+        {alertas.ultimaFalha ? <p className="mt-3 text-xs text-slate-400">Último erro: <span className="text-slate-300">{alertas.ultimaFalha.ultimoErro}</span> ({alertas.ultimaFalha.tentativas} tentativa(s))</p> : null}
+        <p className="mt-3 text-xs text-slate-500">
+          Detecções e mudanças a partir da severidade configurada (padrão: alta) viram um POST para o webhook do cliente, com o campo <code className="text-slate-300">text</code> que o Teams e o Slack mostram e assinatura HMAC-SHA256. O alerta não leva dado pessoal: só o tipo, a severidade e o link para esta tela. A URL e a chave ficam no Key Vault do coletor (<code className="text-slate-300">GW_ALERTA_WEBHOOK_URL</code>), nunca no banco; ver docs/alertas.md.
         </p>
       </Cartao>
 

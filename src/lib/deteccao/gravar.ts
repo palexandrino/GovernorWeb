@@ -10,6 +10,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import type { ValorSimples } from "@/lib/coleta/tipos";
+import type { Severidade } from "@/lib/postura/regras";
 import { avaliarDeteccoes, REGRAS_DETECCAO, type DeteccaoCalculada, type EventoParaDeteccao, type RegraDeteccao, type UltimoLogin } from "./regras";
 
 const MINUTO = 60_000;
@@ -59,8 +60,8 @@ export async function registrarDeteccoes(
   tx: TransacaoOrganizacao,
   organizacaoId: string,
   eventos: readonly EventoParaDeteccao[],
-): Promise<{ novas: number }> {
-  if (eventos.length === 0) return { novas: 0 };
+): Promise<{ novas: number; gravadas: { id: string; regra: string; severidade: Severidade }[] }> {
+  if (eventos.length === 0) return { novas: 0, gravadas: [] };
 
   const contasComPais = [...new Set(eventos.filter((e) => e.contaId && e.pais).map((e) => e.contaId as string))];
   const guardados = contasComPais.length
@@ -71,6 +72,7 @@ export async function registrarDeteccoes(
   const { deteccoes, ultimos: novosUltimos } = avaliarDeteccoes(eventos, ultimos);
 
   let novas = 0;
+  let gravadas: { id: string; regra: string; severidade: Severidade }[] = [];
   if (deteccoes.length) {
     const comJanela = deteccoes.filter((d) => d.contaId && janelaDeSupressao(REGRAS_DETECCAO.find((r) => r.id === d.regra)) > 0);
     let existentes: { regra: string; chave: string; contaId: string | null; ocorridaEm: Date }[] = [];
@@ -89,7 +91,7 @@ export async function registrarDeteccoes(
         data: gravar.map((d) => ({
           organizacaoId,
           regra: d.regra,
-          chave: d.chave.slice(0, 300),
+          chave: [...d.chave].slice(0, 300).join(""),
           severidade: d.severidade,
           titulo: [...d.titulo].slice(0, 300).join(""),
           contaId: d.contaId,
@@ -100,6 +102,20 @@ export async function registrarDeteccoes(
         skipDuplicates: true,
       });
       novas = r.count;
+      // Ids para enfileirar os alertas (o coletor lê só id, regra e chave). Uma que já existia
+      // (coleta sobreposta) volta também, mas a fila não duplica o alerta da mesma detecção.
+      // Regra + chave: o mesmo evento pode disparar duas regras (ex.: o login que fecha a força
+      // bruta também é a viagem impossível), com a mesma chave.
+      const chaveDe = (regra: string, chave: string) => `${regra}|${[...chave].slice(0, 300).join("")}`;
+      const porChave = new Map(gravar.map((d) => [chaveDe(d.regra, d.chave), d]));
+      const ids = await tx.deteccao.findMany({
+        where: { regra: { in: [...new Set(gravar.map((d) => d.regra))] }, chave: { in: [...new Set(gravar.map((d) => [...d.chave].slice(0, 300).join("")))] } },
+        select: { id: true, regra: true, chave: true },
+      });
+      gravadas = ids.flatMap((x) => {
+        const d = porChave.get(chaveDe(x.regra, x.chave));
+        return d ? [{ id: x.id, regra: x.regra, severidade: d.severidade }] : [];
+      });
     }
   }
 
@@ -114,5 +130,5 @@ export async function registrarDeteccoes(
         SET ocorrido_em = EXCLUDED.ocorrido_em, pais = EXCLUDED.pais
         WHERE deteccao_ultimo_login.ocorrido_em < EXCLUDED.ocorrido_em`;
   }
-  return { novas };
+  return { novas, gravadas };
 }

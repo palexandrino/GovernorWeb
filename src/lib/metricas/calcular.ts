@@ -131,6 +131,8 @@ export async function calcularMetricas(tx: TransacaoOrganizacao, organizacaoId: 
   const altas = porSeveridade.filter((p) => p.severidade === "ALTA" || p.severidade === "CRITICA").reduce((s, p) => s + Number(p.n), 0);
   valores.set("threats.detections_untriaged_24h", { valor: Number(pendentes?.n ?? 0), detalhe: {}, coletadoEm: maisAntigo, indeterminado: semColeta });
   valores.set("threats.high_severity_detections_30d", { valor: altas, detalhe: { janelaDias: 30 }, coletadoEm: maisAntigo, indeterminado: semColeta });
+  const concessoes = await tx.mudanca.count({ where: { tipo: "PRIVILEGIO_CONCEDIDO", detectadaEm: { gte: new Date(agora.getTime() - 30 * 86_400_000) } } });
+  valores.set("identity.privileged_role_grants_30d", { valor: concessoes, detalhe: { janelaDias: 30 }, coletadoEm: maisAntigo, indeterminado: semColeta });
   const emRisco = [...riscos.values()].filter((r) => r.score >= 50);
   valores.set("identity.high_risk_people", { valor: emRisco.length, detalhe: { criticas: emRisco.filter((r) => r.faixa === "CRITICO").length }, coletadoEm: maisAntigo, indeterminado: semColeta });
   valores.set("platform.collection_coverage", {
