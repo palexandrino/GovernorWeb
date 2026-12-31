@@ -36,6 +36,9 @@ export interface ResultadoVerificacao {
   problemas: string[];
 }
 
+/** Texto do problema de organização com registros e nenhuma âncora (a testemunha da web trata o prazo). */
+export const PROBLEMA_SEM_ANCORA = "há registros e nenhuma âncora externa desta organização";
+
 /** Registros sem âncora externa por mais que isso viram falha (o coletor exporta a cada hora). */
 export const ATRASO_MAXIMO_PADRAO_MS = 3 * 3_600_000;
 
@@ -95,7 +98,7 @@ export async function verificarAncoras(
       if (lote.length < LOTE_LINHAS) break;
     }
 
-    if (lista.length === 0 && estado.seq > 0n) problemas.push("há registros e nenhuma âncora externa desta organização");
+    if (lista.length === 0 && estado.seq > 0n) problemas.push(PROBLEMA_SEM_ANCORA);
 
     if (!quebrou) {
       for (const s of seqsAncoradas) {

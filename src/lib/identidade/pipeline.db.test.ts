@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { autorizarIdentificador } from "@/test/autorizacao";
+import { comoColetor, poolColetor } from "@/test/papeis";
 import { Pool } from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 
@@ -27,6 +28,10 @@ if (!urlApp || !urlDona) throw new Error("Defina DATABASE_URL e DATABASE_URL_MIG
 
 const app = new Pool({ connectionString: urlApp, max: 4 });
 const dona = new Pool({ connectionString: urlDona, max: 2 });
+// Coleta, unificação, postura, fila e retenção rodam no processo coletor, com a role dele (issue #52).
+const coletor = poolColetor(2);
+const noColetor: typeof comOrganizacao = (ctx, fn, opcoes) => comoColetor(() => comOrganizacao(ctx, fn, opcoes));
+const executarNoColetor: typeof executarColeta = (...args) => comoColetor(() => executarColeta(...args));
 
 let org: string;
 let orgB: string;
@@ -78,7 +83,7 @@ beforeAll(async () => {
 
   const ms = await snapshotMicrosoft();
   const gg = await snapshotGoogle();
-  await comOrganizacao(
+  await noColetor(
     ctxAdmin(),
     async (tx) => {
       await persistirSnapshot(tx, org, conectorMs, ms, AGORA);
@@ -92,6 +97,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.end();
+  await coletor.end();
   await dona.end();
 });
 
@@ -134,7 +140,7 @@ describe("Identity 360", () => {
     const semCarla = { ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/users": { corpo: { value: usuarios.filter((u) => u.id !== "u-carla") } } };
     const ms = await snapshotMicrosoft(semCarla);
     const depois = new Date(AGORA.getTime() + 3_600_000);
-    const resumo = await comOrganizacao(ctxAdmin(), async (tx) => {
+    const resumo = await noColetor(ctxAdmin(), async (tx) => {
       const r = await persistirSnapshot(tx, org, conectorMs, ms, depois);
       await unificarPessoas(tx, org);
       await recalcularPostura(tx, org, depois);
@@ -178,17 +184,17 @@ describe("timeline (LGPD)", () => {
 
   it("retenção apaga só eventos antigos da própria organização", async () => {
     const antigo = new Date(Date.now() - 400 * 86_400_000);
-    await comOrganizacao(ctxAdmin(), async (tx) => {
+    await noColetor(ctxAdmin(), async (tx) => {
       await tx.$executeRaw`SELECT evento_garantir_particao(${antigo}::timestamptz)`;
-      await tx.evento.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "antigo", ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" } });
+      await tx.evento.createMany({ data: [{ organizacaoId: org, conectorId: conectorMs, idExterno: "antigo", ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" }] });
     });
-    const apagados = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
+    const apagados = await noColetor(ctxAdmin(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
     expect(Number(apagados)).toBe(1);
     expect(await comOrganizacao(ctxAdmin(), (tx) => tx.evento.count({ where: { idExterno: "antigo" } }))).toBe(0);
   });
 
   it("recusa partição com data absurda", async () => {
-    await expect(comOrganizacao(ctxAdmin(), (tx) => tx.$executeRaw`SELECT evento_garantir_particao(${new Date("1900-01-01")}::timestamptz)`)).rejects.toThrow();
+    await expect(noColetor(ctxAdmin(), (tx) => tx.$executeRaw`SELECT evento_garantir_particao(${new Date("1900-01-01")}::timestamptz)`)).rejects.toThrow();
   });
 });
 
@@ -210,7 +216,7 @@ describe("isolamento entre organizações", () => {
 
   it("não grava dado apontando para outra organização", async () => {
     await expect(
-      comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, (tx) =>
+      noColetor({ organizacaoId: orgB, operadorId: adminB }, (tx) =>
         tx.grupo.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "invasor", nome: "x", tipo: "OUTRO" } }),
       ),
     ).rejects.toThrow();
@@ -220,7 +226,7 @@ describe("isolamento entre organizações", () => {
 describe("fila de coleta e execução", () => {
   async function drenarAte(coletaId: string) {
     for (let i = 0; i < 50; i++) {
-      const c = await reivindicarColeta();
+      const c = await comoColetor(() => reivindicarColeta());
       if (!c) return null;
       if (c.coletaId === coletaId) return c;
     }
@@ -234,7 +240,7 @@ describe("fila de coleta e execução", () => {
     expect(pega).toMatchObject({ organizacaoId: org, conectorId: conectorMs, operadorId: admin });
     const estado = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUnique({ where: { id } }));
     expect(estado?.estado).toBe("EXECUTANDO");
-    await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.update({ where: { id }, data: { estado: "CONCLUIDA" } }));
+    await noColetor(ctxAdmin(), (tx) => tx.coleta.update({ where: { id }, data: { estado: "CONCLUIDA" } }));
   });
 
   it("executa a coleta do Google de ponta a ponta e registra a auditoria", async () => {
@@ -246,7 +252,7 @@ describe("fila de coleta e execução", () => {
     const pega = await drenarAte(coletaId);
     expect(pega).not.toBeNull();
     const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
-    const resultado = await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
+    const resultado = await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
     expect(resultado).toBe("CONCLUIDA");
     // Dois tokens: identidade e devices (escopos separados, para a falta de um não derrubar o outro).
     expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com", "oauth2.googleapis.com"]);
@@ -266,7 +272,7 @@ describe("fila de coleta e execução", () => {
     const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
     const { fetchFalso } = criarFetchFalso({ "POST oauth2.googleapis.com/token": { status: 401, corpo: { error: "unauthorized_client", error_description: "detalhe interno do provedor" } } });
     const pega = await drenarAte(coletaId);
-    const resultado = await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
+    const resultado = await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
     expect(resultado).toBe("FALHOU");
     const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
       coleta: await tx.coleta.findUnique({ where: { id: coletaId } }),
@@ -281,21 +287,21 @@ describe("fila de coleta e execução", () => {
 describe("correções da revisão de segurança", () => {
   async function eventoAntigo(conectorId: string, idExterno: string) {
     const antigo = new Date(Date.now() - 400 * 86_400_000);
-    await comOrganizacao(ctxAdmin(), async (tx) => {
+    await noColetor(ctxAdmin(), async (tx) => {
       await tx.$executeRaw`SELECT evento_garantir_particao(${antigo}::timestamptz)`;
-      await tx.evento.create({ data: { organizacaoId: org, conectorId, idExterno, ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" } });
+      await tx.evento.createMany({ data: [{ organizacaoId: org, conectorId, idExterno, ocorridoEm: antigo, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" }] });
     });
   }
 
   it("retenção funciona mesmo no contexto de um LEITOR sem acesso à timeline", async () => {
     await eventoAntigo(conectorMs, "antigo-leitor");
-    const n = await comOrganizacao(ctxLeitor(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
+    const n = await noColetor(ctxLeitor(), async (tx) => (await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao() AS n`)[0]?.n);
     expect(Number(n)).toBe(1);
   });
 
   it("retenção geral passa por todas as organizações e restaura o contexto", async () => {
     await eventoAntigo(conectorMs, "antigo-geral");
-    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+    const r = await noColetor(ctxAdmin(), async (tx) => {
       const [ret] = await tx.$queryRaw<{ n: bigint }[]>`SELECT evento_aplicar_retencao_todas() AS n`;
       const [ctx] = await tx.$queryRaw<{ org: string }[]>`SELECT current_setting('app.org_id', true) AS org`;
       return { n: Number(ret?.n ?? 0n), atual: ctx?.org };
@@ -303,19 +309,19 @@ describe("correções da revisão de segurança", () => {
     expect(r.n).toBeGreaterThanOrEqual(1);
     expect(r.atual).toBe(org);
     // Sem contexto (como o coletor chama): também funciona.
-    const semContexto = await app.query("SELECT evento_aplicar_retencao_todas() AS n");
+    const semContexto = await coletor.query("SELECT evento_aplicar_retencao_todas() AS n");
     expect(Number(semContexto.rows[0].n)).toBeGreaterThanOrEqual(0);
   });
 
   it("contagem de logins legados não depende da permissão de timeline", async () => {
     const recente = new Date();
-    await comOrganizacao(ctxAdmin(), async (tx) => {
+    await noColetor(ctxAdmin(), async (tx) => {
       const conta = await tx.conta.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "u-ana" } });
       await tx.$executeRaw`SELECT evento_garantir_particao(${recente}::timestamptz)`;
-      await tx.evento.create({ data: { organizacaoId: org, conectorId: conectorMs, contaId: conta.id, idExterno: "legado-1", ocorridoEm: recente, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN", detalhes: { clienteUsado: "IMAP4" } } });
+      await tx.evento.createMany({ data: [{ organizacaoId: org, conectorId: conectorMs, contaId: conta.id, idExterno: "legado-1", ocorridoEm: recente, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN", detalhes: { clienteUsado: "IMAP4" } }] });
     });
     const contar = (ctx: { organizacaoId: string; operadorId: string }) =>
-      comOrganizacao(ctx, (tx) => tx.$queryRaw<{ n: bigint }[]>`SELECT n FROM evento_contar_logins_legados(ARRAY['IMAP4']::text[], ${new Date(Date.now() - 86_400_000)})`);
+      noColetor(ctx, (tx) => tx.$queryRaw<{ n: bigint }[]>`SELECT n FROM evento_contar_logins_legados(ARRAY['IMAP4']::text[], ${new Date(Date.now() - 86_400_000)})`);
     const comoLeitor = await contar(ctxLeitor());
     expect(comoLeitor.map((l) => Number(l.n))).toEqual((await contar(ctxAdmin())).map((l) => Number(l.n)));
     expect(Number(comoLeitor[0]?.n)).toBe(1);
@@ -346,17 +352,17 @@ describe("correções da revisão de segurança", () => {
     const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
     let pega = null;
     for (let i = 0; i < 50 && !pega; i++) {
-      const c = await reivindicarColeta();
+      const c = await comoColetor(() => reivindicarColeta());
       if (!c) break;
       if (c.coletaId === coletaId) pega = c;
     }
     expect(pega).not.toBeNull();
     const { fetchFalso } = criarFetchFalso(rotasGoogle);
     const antiga = { ...pega!, tentativa: pega!.tentativa - 1 };
-    expect(await executarColeta(antiga, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+    expect(await executarNoColetor(antiga, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
     const estado = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUnique({ where: { id: coletaId } }));
     expect(estado?.estado).toBe("EXECUTANDO");
-    await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.update({ where: { id: coletaId }, data: { estado: "CONCLUIDA" } }));
+    await noColetor(ctxAdmin(), (tx) => tx.coleta.update({ where: { id: coletaId }, data: { estado: "CONCLUIDA" } }));
   });
 
   it("funções novas não são executáveis por PUBLIC", async () => {
@@ -370,7 +376,7 @@ describe("correções da revisão de segurança", () => {
 describe("v0.1.1: teste de acesso e heartbeat", () => {
   async function pegar(coletaId: string) {
     for (let i = 0; i < 50; i++) {
-      const c = await reivindicarColeta();
+      const c = await comoColetor(() => reivindicarColeta());
       if (!c) return null;
       if (c.coletaId === coletaId) return c;
     }
@@ -390,7 +396,7 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
     const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin, modo: "TESTE" } })).id);
     const pega = await pegar(coletaId);
     const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
-    expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("CONCLUIDA");
+    expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("CONCLUIDA");
 
     // Uma chamada de token e UMA leitura de usuários (sem paginar, sem grupos, sem atividade).
     expect(chamadas.map((c) => `${c.metodo} ${new URL(c.url).pathname}`)).toEqual(["POST /token", "GET /admin/directory/v1/users"]);
@@ -419,7 +425,7 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
     for (const modo of ["COMPLETA", "TESTE"] as const) {
       const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId, solicitadaPor: admin, modo } })).id);
       const pega = await pegar(coletaId);
-      expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+      expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
       const { erro } = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUniqueOrThrow({ where: { id: coletaId }, select: { erro: true } }));
       expect(erro).toMatch(/autorização/);
     }
@@ -433,7 +439,7 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
     const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin, modo: "TESTE" } })).id);
     const pega = await pegar(coletaId);
     const { fetchFalso } = criarFetchFalso({ ...rotasGoogle, "GET admin.googleapis.com/admin/directory/v1/users": { status: 403, corpo: { error: "detalhe interno do provedor" } } });
-    expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+    expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
     const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
       coleta: await tx.coleta.findUniqueOrThrow({ where: { id: coletaId }, select: { erro: true } }),
       conector: await tx.conector.findUniqueOrThrow({ where: { id: conectorGoogle }, select: { estado: true } }),
@@ -446,16 +452,16 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
 
   it("heartbeat: no máximo 50 instâncias", async () => {
     await dona.query("DELETE FROM coletor_instancia");
-    for (let i = 0; i < 50; i++) await app.query("SELECT coletor_heartbeat($1, '')", [`limite-${i}`]);
-    await expect(app.query("SELECT coletor_heartbeat('mais-uma', '')")).rejects.toThrow(/limite/);
+    for (let i = 0; i < 50; i++) await coletor.query("SELECT coletor_heartbeat($1, '')", [`limite-${i}`]);
+    await expect(coletor.query("SELECT coletor_heartbeat('mais-uma', '')")).rejects.toThrow(/limite/);
     // Instância já registrada continua podendo renovar o sinal.
-    await app.query("SELECT coletor_heartbeat('limite-0', '')");
+    await coletor.query("SELECT coletor_heartbeat('limite-0', '')");
     await dona.query("DELETE FROM coletor_instancia");
   });
 
   it("heartbeat: a aplicação registra pela função e lê, mas não escreve direto na tabela", async () => {
-    await app.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
-    await app.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
+    await coletor.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
+    await coletor.query("SELECT coletor_heartbeat($1, $2)", ["teste-host:1", "0.1.1"]);
     const r = await app.query("SELECT count(*)::int AS n, max(visto_em) AS visto FROM coletor_instancia WHERE instancia = 'teste-host:1'");
     expect(r.rows[0].n).toBe(1);
     // Regressão: data gerada pelo banco (now()) lida pelo Prisma tem de bater com o relógio,
@@ -500,7 +506,7 @@ describe("v0.2.0: aplicativos e devices", () => {
     expect(semNada.aplicativos).toBeUndefined();
     const contar = () => comOrganizacao(ctxAdmin(), async (tx) => ({ devs: await tx.dispositivo.count({ where: { conectorId: conectorMs } }), apps: await tx.aplicativo.count({ where: { conectorId: conectorMs } }) }));
     const antes = await contar();
-    await comOrganizacao(ctxAdmin(), async (tx) => {
+    await noColetor(ctxAdmin(), async (tx) => {
       await persistirSnapshot(tx, org, conectorMs, semIntune, AGORA);
       await recalcularPostura(tx, org, AGORA);
     }, { timeoutMs: 60_000 });
@@ -512,7 +518,7 @@ describe("v0.2.0: aplicativos e devices", () => {
     }));
     expect(depois.nbAna?.criptografado).toBe(false);
     expect(depois.aberta).toBeGreaterThan(0);
-    await comOrganizacao(ctxAdmin(), (tx) => persistirSnapshot(tx, org, conectorMs, semNada, AGORA), { timeoutMs: 60_000 });
+    await noColetor(ctxAdmin(), (tx) => persistirSnapshot(tx, org, conectorMs, semNada, AGORA), { timeoutMs: 60_000 });
     expect(await contar()).toEqual(antes);
   });
 
@@ -522,7 +528,7 @@ describe("v0.2.0: aplicativos e devices", () => {
     );
     const antes = await ler();
     const ms = await snapshotMicrosoft();
-    await comOrganizacao(ctxAdmin(), async (tx) => {
+    await noColetor(ctxAdmin(), async (tx) => {
       await persistirSnapshot(tx, org, conectorMs, ms, AGORA);
       await recalcularPostura(tx, org, new Date(AGORA.getTime() + 60_000));
     }, { timeoutMs: 60_000 });
@@ -531,9 +537,9 @@ describe("v0.2.0: aplicativos e devices", () => {
 
   it("não grava device nem credencial apontando para outra organização", async () => {
     await expect(
-      comOrganizacao({ organizacaoId: orgB, operadorId: adminB }, (tx) => tx.dispositivo.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "invasor", origem: "ENTRA", conformidade: "DESCONHECIDA" } })),
+      noColetor({ organizacaoId: orgB, operadorId: adminB }, (tx) => tx.dispositivo.create({ data: { organizacaoId: org, conectorId: conectorMs, idExterno: "invasor", origem: "ENTRA", conformidade: "DESCONHECIDA" } })),
     ).rejects.toThrow();
-    await expect(app.query("INSERT INTO credencial_aplicativo (organizacao_id, aplicativo_id, id_externo, tipo) VALUES ($1, gen_random_uuid(), 'x', 'SEGREDO')", [org])).rejects.toThrow();
+    await expect(coletor.query("INSERT INTO credencial_aplicativo (organizacao_id, aplicativo_id, id_externo, tipo) VALUES ($1, gen_random_uuid(), 'x', 'SEGREDO')", [org])).rejects.toThrow();
   });
 });
 
@@ -547,8 +553,9 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
     const snapshot = await coletarDevOps(criarClienteDevOps({ organizacao: "empresa-demo", token: async () => "t", fetchImpl: criarFetchSomenteLeitura(falso.fetchFalso), esperar: async () => {} }), "empresa-demo", { eventosDesde: new Date(AGORA.getTime() - 7 * 86_400_000) });
     const { derivarPapeisViaGruposEntra } = await import("@/lib/identidade/devops-entra");
 
-    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
-      const dev = await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "DevOps demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: TENANT } } });
+    const devId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "DevOps demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: TENANT } } })).id);
+    const r = await noColetor(ctxAdmin(), async (tx) => {
+      const dev = { id: devId };
       await persistirSnapshot(tx, org, dev.id, snapshot, AGORA);
       await unificarPessoas(tx, org);
       await derivarPapeisViaGruposEntra(tx, org, AGORA);
@@ -559,9 +566,8 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
       const pca = await tx.papelAtribuido.count({ where: { contaId: diegoDevOps?.id, privilegiado: true } });
       const pessoaDe = async (conectorId: string, idExterno: string) => (await tx.conta.findFirstOrThrow({ where: { conectorId, idExterno }, select: { pessoaId: true } })).pessoaId;
       const papeisDe = async (idExterno: string) => (await tx.papelAtribuido.findMany({ where: { conta: { conectorId: dev.id, idExterno } }, select: { papelNome: true, privilegiado: true } })).map((p) => p.papelNome);
-      const eventosDiego = await tx.evento.count({ where: { contaId: diegoDevOps?.id, fonte: "DEVOPS_AUDITORIA" } });
       return {
-        diegoDevOps, diegoEntra, orfa, pca, dev: dev.id, eventosDiego,
+        diegoDevOps, diegoEntra, orfa, pca, dev: dev.id,
         brunoDevOps: await pessoaDe(dev.id, "aad.bruno"), brunoEntra: await pessoaDe(conectorMs, "u-bruno"),
         extDevOps: await pessoaDe(dev.id, "aad.ext"), guestEntra: await pessoaDe(conectorMs, "u-guest"), carlaEntra: await pessoaDe(conectorMs, "u-carla"),
         msaCarla: await pessoaDe(dev.id, "msa.carla"),
@@ -586,11 +592,12 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
     expect(r.papeisBruno).toEqual(["Project Collection Administrators (pelo grupo do Entra TI)"]);
     expect(r.papeisAna).toEqual(expect.arrayContaining(["Project Administrators", "Project Collection Administrators (pelo grupo do Entra TI)"]));
     // Log de auditoria do DevOps na timeline, ligado à conta pelo login
-    expect(r.eventosDiego).toBe(1);
+    // A timeline é lida pela web (o coletor só grava eventos).
+    expect(await comOrganizacao(ctxAdmin(), (tx) => tx.evento.count({ where: { contaId: r.diegoDevOps?.id, fonte: "DEVOPS_AUDITORIA" } }))).toBe(1);
   });
 
   it("objectId ausente no Entra: antes da 1ª coleta do Microsoft vale o e-mail; depois, constatação crítica", async () => {
-    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+    const r = await noColetor(ctxAdmin(), async (tx) => {
       const dev = await tx.conector.findFirstOrThrow({ where: { tipo: "AZURE_DEVOPS" }, select: { id: true } });
       const diego = await tx.conta.findFirstOrThrow({ where: { conectorId: dev.id, idExterno: "aad.diego" }, select: { id: true, dados: true } });
       // Diego foi apagado no Entra (outro objectId) e segue admin da coleção no DevOps.
@@ -630,7 +637,7 @@ describe("v0.2.0-alpha.2: conector Azure DevOps", () => {
 
   it("papel derivado some quando a pessoa sai do grupo do Entra (recalcula a cada coleta)", async () => {
     const { derivarPapeisViaGruposEntra } = await import("@/lib/identidade/devops-entra");
-    const r = await comOrganizacao(ctxAdmin(), async (tx) => {
+    const r = await noColetor(ctxAdmin(), async (tx) => {
       const ti = await tx.grupo.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "g-ti" }, select: { id: true } });
       const bruno = await tx.conta.findFirstOrThrow({ where: { conectorId: conectorMs, idExterno: "u-bruno" }, select: { id: true } });
       await tx.contaGrupo.delete({ where: { contaId_grupoId: { contaId: bruno.id, grupoId: ti.id } } });

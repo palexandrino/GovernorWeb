@@ -14,16 +14,21 @@ const { Ancorador } = await import("@/lib/ancora/exportar");
 const { verificarAncoras } = await import("@/lib/ancora/verificar");
 const { montarDocumento } = await import("@/lib/ancora/documento");
 const { conferirTrecho, HASH_INICIAL, sqlConfigurarSessao, sqlLinhas, SQL_TIPO_TABELA } = await import("@/lib/ancora/cadeia");
+const { testemunhar } = await import("@/lib/ancora/testemunha");
+const { cabecaAuditoriaDaOrganizacao, lerLinhasAuditoria, tipoTabelaAuditoria } = await import("@/lib/db/prisma");
 import type { DocumentoAncora } from "@/lib/ancora/documento";
 import type { DestinoAncora } from "@/lib/ancora/destinos";
 import type { LinhaAuditoria } from "@/lib/ancora/cadeia";
 import type { LeitorCadeia } from "@/lib/ancora/verificar";
+import { poolColetor } from "@/test/papeis";
 
 const urlApp = process.env.DATABASE_URL;
 const urlDona = process.env.DATABASE_URL_MIGRATE;
 if (!urlApp || !urlDona) throw new Error("Defina DATABASE_URL e DATABASE_URL_MIGRATE para os testes de banco.");
 const app = new Pool({ connectionString: urlApp, max: 3 });
 const dona = new Pool({ connectionString: urlDona, max: 2 });
+// Âncora, verificação e cabeças rodam no processo coletor, com a role dele (issue #52).
+const coletor = poolColetor(3);
 
 let orgA: string;
 let orgB: string;
@@ -57,10 +62,10 @@ const auditar = (org: string, detalhes = '{"dias": 90}', ip: string | null = nul
 /** Leitor como o do verificador: transação só leitura, search_path só no pg_catalog. */
 const leitor: LeitorCadeia = {
   async tipoTabela() {
-    return (await app.query<{ tipo: string }>({ text: SQL_TIPO_TABELA.text, values: SQL_TIPO_TABELA.values })).rows[0]?.tipo ?? null;
+    return (await coletor.query<{ tipo: string }>({ text: SQL_TIPO_TABELA.text, values: SQL_TIPO_TABELA.values })).rows[0]?.tipo ?? null;
   },
   async linhas(org, depoisDe, limite) {
-    const c = await app.connect();
+    const c = await coletor.connect();
     try {
       await c.query("BEGIN READ ONLY");
       const conf = sqlConfigurarSessao(org);
@@ -73,19 +78,19 @@ const leitor: LeitorCadeia = {
     }
   },
   async cabecas() {
-    return (await app.query<{ o: string; s: string }>("SELECT organizacao_id::text AS o, seq::text AS s FROM auditoria_cabecas()")).rows.map((l) => ({ organizacaoId: l.o, seq: BigInt(l.s) }));
+    return (await coletor.query<{ o: string; s: string }>("SELECT organizacao_id::text AS o, seq::text AS s FROM auditoria_cabecas()")).rows.map((l) => ({ organizacaoId: l.o, seq: BigInt(l.s) }));
   },
 };
 
 let organizacoesVisiveis: () => Promise<string[]> = async () =>
-  (await app.query("SELECT organizacao_id FROM auditoria_cabecas()")).rows.map((l) => l.organizacao_id as string).filter((o) => [orgA, orgB, orgC].includes(o));
+  (await coletor.query("SELECT organizacao_id FROM auditoria_cabecas()")).rows.map((l) => l.organizacao_id as string).filter((o) => [orgA, orgB, orgC].includes(o));
 
 const dependencias = {
   organizacoes: () => organizacoesVisiveis(),
   linhas: leitor.linhas,
   tipoTabela: leitor.tipoTabela,
   registrar: async (org: string, seq: bigint, hash: Uint8Array, destinos: string[]) => {
-    await naOrganizacao(app, org, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, $4)", [org, seq.toString(), Buffer.from(hash), destinos]));
+    await naOrganizacao(coletor, org, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, $4)", [org, seq.toString(), Buffer.from(hash), destinos]));
   },
   agora: () => new Date(),
 };
@@ -149,6 +154,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.end();
+  await coletor.end();
   await dona.end();
 });
 
@@ -245,15 +251,19 @@ describe("auditoria_ancora_registrar", () => {
   it("só na organização ativa, com destinos válidos e cabeça existente; repetir não duplica", async () => {
     const a = await ancoraAtual(orgA);
     const hash = Buffer.from(a.hash, "hex");
-    await expect(naOrganizacao(app, orgB, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]))).rejects.toMatchObject({ code: "GW403" });
-    await expect(app.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash])).rejects.toMatchObject({ code: "GW403" });
-    await expect(naOrganizacao(app, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY[NULL, NULL]::text[])", [orgA, a.seq, hash]))).rejects.toMatchObject({ code: "23514" });
-    await expect(naOrganizacao(app, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, 999, $2, ARRAY['log'])", [orgA, hash]))).rejects.toMatchObject({ code: "GW403" });
+    await expect(naOrganizacao(coletor, orgB, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]))).rejects.toMatchObject({ code: "GW403" });
+    await expect(coletor.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash])).rejects.toMatchObject({ code: "GW403" });
+    await expect(naOrganizacao(coletor, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY[NULL, NULL]::text[])", [orgA, a.seq, hash]))).rejects.toMatchObject({ code: "23514" });
+    await expect(naOrganizacao(coletor, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, 999, $2, ARRAY['log'])", [orgA, hash]))).rejects.toMatchObject({ code: "GW403" });
+    // Quem lê a tabela é a tela (web); o coletor só registra pela função.
     const contar = async () => Number((await naOrganizacao(app, orgA, (c) => c.query("SELECT count(*) AS n FROM auditoria_ancora WHERE seq = $1", [a.seq]))).rows[0].n);
-    await naOrganizacao(app, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]));
+    await naOrganizacao(coletor, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]));
     const n = await contar();
-    await naOrganizacao(app, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]));
+    await naOrganizacao(coletor, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]));
     expect(await contar()).toBe(n);
+    // A web não registra âncora (issue #52): só o coletor.
+    await expect(naOrganizacao(app, orgA, (c) => c.query("SELECT auditoria_ancora_registrar($1, $2, $3, ARRAY['log'])", [orgA, a.seq, hash]))).rejects.toMatchObject({ code: "42501" });
+    await expect(app.query("SELECT organizacao_id FROM auditoria_cabecas()")).rejects.toMatchObject({ code: "42501" });
   });
 
   it("a aplicação só lê as âncoras da própria organização e não grava nem apaga direto", async () => {
@@ -264,6 +274,9 @@ describe("auditoria_ancora_registrar", () => {
       naOrganizacao(app, orgA, (c) => c.query("INSERT INTO auditoria_ancora (organizacao_id, seq, hash, cabeca_em, destinos) VALUES ($1, 1, decode(repeat('ab', 32), 'hex'), now(), ARRAY['log'])", [orgA])),
     ).rejects.toMatchObject({ code: "42501" });
     await expect(dona.query("DELETE FROM auditoria_ancora WHERE organizacao_id = $1", [orgA])).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      naOrganizacao(coletor, orgA, (c) => c.query("INSERT INTO auditoria_ancora (organizacao_id, seq, hash, cabeca_em, destinos) VALUES ($1, 1, decode(repeat('ab', 32), 'hex'), now(), ARRAY['log'])", [orgA])),
+    ).rejects.toMatchObject({ code: "42501" });
   });
 });
 
@@ -320,5 +333,37 @@ describe("verificação contra âncoras externas", () => {
 
   it("confere que registro_auditoria é tabela comum", async () => {
     expect(await leitor.tipoTabela()).toBe("r");
+  });
+});
+
+describe("testemunha da web (issue #52)", () => {
+  // Mesmas funções que a tela usa, com a role da web (DATABASE_URL): sem nenhuma função do coletor.
+  const leitorWeb = (org: string): LeitorCadeia => ({
+    tipoTabela: tipoTabelaAuditoria,
+    linhas: lerLinhasAuditoria,
+    cabecas: async () => {
+      const seq = await cabecaAuditoriaDaOrganizacao(org);
+      return seq === null ? [] : [{ organizacaoId: org, seq }];
+    },
+  });
+  const blobCom = (docs: DocumentoAncora[]) => async () => ({ ancoras: docs, anomalias: [] });
+
+  it("a role da web recalcula a cadeia sozinha: confere com a âncora certa e acusa a forjada", async () => {
+    // Organização própria: as de cima foram adulteradas de propósito pelos testes de ataque.
+    const org = (await dona.query("INSERT INTO organizacao (nome) VALUES ($1) RETURNING id", [`Testemunha ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
+    await auditar(org);
+    await auditar(org, '{"motivo": "ação \\"teste\\"", "valor": 2.5}', "192.0.2.10");
+    const a = await ancoraAtual(org);
+    const url = "https://contaancora.blob.core.windows.net/ancora-auditoria";
+    expect(await testemunhar(org, { url, leitor: leitorWeb(org), lerAncoras: blobCom([a]) })).toMatchObject({ situacao: "CONFERE", registros: "2", maiorSeqAncorada: "2" });
+    const forjada = { ...a, hash: "ab".repeat(32) };
+    expect((await testemunhar(org, { url, leitor: leitorWeb(org), lerAncoras: blobCom([forjada]) })).situacao).toBe("NAO_CONFERE");
+  });
+
+  it("a cabeça lida pela web respeita a organização do contexto", async () => {
+    const deA = await cabecaAuditoriaDaOrganizacao(orgA);
+    expect(deA).not.toBeNull();
+    const semRegistros = (await dona.query("INSERT INTO organizacao (nome) VALUES ($1) RETURNING id", [`Testemunha vazia ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
+    expect(await cabecaAuditoriaDaOrganizacao(semRegistros)).toBeNull();
   });
 });

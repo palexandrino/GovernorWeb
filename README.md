@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável, e a **v0.2.0-alpha.8** antecipa a ponte com o GRCWeb (catálogo de métricas e API com token).
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável, a **v0.2.0-alpha.8** antecipa a ponte com o GRCWeb (catálogo de métricas e API com token) e a **v0.2.0-alpha.9** separa a role do banco da web e do coletor e põe a web para conferir a âncora sozinha.
 
 ## ✨ Destaques
 
@@ -103,9 +103,9 @@ A mesma pessoa com contas no Entra ID, no Google e no Azure DevOps. Desativada n
 
 <img src="docs/screenshots/13-historico-conector.png" alt="Histórico de coletas e testes de acesso de um conector" width="100%">
 
-**Configurações**: retenção e quem pode ver a timeline (LGPD), integridade da trilha de auditoria com a última âncora externa e tokens de API da ponte com o GRCWeb:
+**Configurações**: retenção e quem pode ver a timeline (LGPD), integridade da trilha de auditoria com a última âncora externa e a conferência independente feita pela web direto no armazenamento imutável, e tokens de API da ponte com o GRCWeb:
 
-<img src="docs/screenshots/12-configuracoes.png" alt="Configurações com retenção, acesso à timeline, integridade da trilha de auditoria e tokens de API para o GRCWeb" width="100%">
+<img src="docs/screenshots/12-configuracoes.png" alt="Configurações com retenção, acesso à timeline, integridade da trilha de auditoria conferida pela web e tokens de API para o GRCWeb" width="100%">
 
 </details>
 
@@ -216,12 +216,12 @@ O GovernorWeb concentra o mapa de acessos e a atividade de organizações inteir
 | **Timeline (LGPD)** | Leitura restrita por RLS a ADMIN ou leitor autorizado; consultas e exportações registradas na auditoria; retenção configurável aplicada a cada coleta e de hora em hora pelo coletor; exportação protegida contra injeção de fórmula |
 | **Autenticação** | OIDC com Entra ID (sem convidados B2B) ou Google (domínio restrito); TOTP obrigatório, com segredo cifrado, bloqueio de replay e limites de tentativa |
 | **Sessão** | JWT cifrado (JWE) em cookie `__Secure-`; inatividade de 2 h e limite absoluto de 12 h; revogação de todas as sessões no logout; papel e vínculo revalidados no banco |
-| **Isolamento** | Row-Level Security com FORCE; a aplicação usa uma role que não é dona das tabelas e não tem BYPASSRLS; contexto de organização por transação; testes negativos de vazamento |
+| **Isolamento** | Row-Level Security com FORCE; web e coletor com roles próprias, que não são donas das tabelas e não têm BYPASSRLS: a web não grava dados coletados nem chama as funções do coletor, e o coletor não lê MFA, sessões nem tokens (o coletor recusa partir com outra role); contexto de organização por transação; testes negativos de vazamento e da matriz de privilégios nas duas direções |
 | **Multi-cliente** | Cada tenant, domínio ou organização do DevOps só entra depois de autorizado pelo operador da plataforma para uma organização (`npm run autorizar`, fora do painel); trigger no banco recusa o resto, identificador único na instância, recusa genérica e auditada; revogar interrompe as coletas |
-| **Integridade** | Trilha de auditoria append-only com hash SHA-256 encadeado calculado pelo banco e verificação da cadeia; funções `SECURITY DEFINER` com `search_path` fixo |
+| **Integridade** | Trilha de auditoria append-only com hash SHA-256 encadeado calculado pelo banco; cabeça da cadeia guardada fora do banco (Log Analytics e Blob imutável) e conferida duas vezes sem função do banco: pelo coletor e, de forma independente, pela web, só com leitura no Blob; funções `SECURITY DEFINER` com `search_path` fixo |
 | **Dados** | AES-256-GCM com id de chave e AAD; logger com redação de campos sensíveis; privilégio concedido por id estável, nunca por e-mail |
 | **Navegador** | CSP com nonce e `strict-dynamic`, `frame-ancestors 'none'`, HSTS e demais cabeçalhos de segurança |
-| **Infraestrutura (Azure)** | Rede privada com NSGs; PostgreSQL e Key Vault sem acesso público; segredos só no Key Vault, lidos por identidade gerenciada; painel restrito a faixas de IP; migração e bootstrap em container privado, apagado ao fim; TLS verificado |
+| **Infraestrutura (Azure)** | Rede privada com NSGs; PostgreSQL e Key Vault sem acesso público; segredos só no Key Vault, lidos por identidade gerenciada e por segredo (a web e o coletor têm conexões de banco separadas); painel restrito a faixas de IP; migração e bootstrap em container privado, apagado ao fim; TLS verificado; o CI recusa template que cruze segredos ou papéis entre web e coletor |
 | **Cadeia de suprimentos** | CodeQL, Semgrep, gitleaks, OSV-Scanner, Trivy (dependências, IaC e imagens), SBOM CycloneDX, OpenSSF Scorecard, Dependabot e Actions fixadas por SHA |
 
 Mais detalhes:
@@ -281,7 +281,8 @@ docker compose up -d db              # PostgreSQL 16 em 127.0.0.1:5432
 
 # Roles do banco (uma vez; pode repetir para trocar senhas)
 docker compose exec -T db psql -U postgres -d governorweb \
-  -v owner_password=SENHA_OWNER -v app_password=SENHA_APP < infra/db/00-roles.sql
+  -v owner_password=SENHA_OWNER -v app_password=SENHA_APP -v coletor_password=SENHA_COLETOR \
+  < infra/db/00-roles.sql
 
 npm ci
 npm run prisma:deploy                # aplica as migrações com a role dona
@@ -303,7 +304,7 @@ npm run bootstrap -- --organizacao "Minha Empresa" --operador <id>
 
 | Variável | Para quê |
 | --- | --- |
-| `DATABASE_URL` | Conexão da aplicação (role `governorweb_app`, sem posse das tabelas) |
+| `DATABASE_URL` | `.env`: conexão da web (role `governorweb_app`, sem posse das tabelas). `.env.coletor`: conexão do coletor (role `governorweb_coletor`, privilégios próprios; o coletor não sobe com outra role) |
 | `DATABASE_URL_MIGRATE` | Conexão de migração e bootstrap (role `governorweb_owner`) |
 | `NEXTAUTH_URL`, `NEXTAUTH_SECRET` | URL pública e segredo da sessão (`openssl rand -base64 48`) |
 | `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_TENANT_ID` | Login dos operadores com Entra ID (GUID do tenant, não `common`) |
@@ -375,6 +376,7 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [x] **Vários clientes na mesma instância** (v0.2.0-alpha.4): autorização de cada tenant, domínio e organização do DevOps pelo operador da plataforma, imposta no banco (T38).
 - [x] **Coleta agendada** por conector (v0.2.0-alpha.6): 1, 6, 12 ou 24 horas, em nome de quem agendou e suspensa se ele deixar de ser ADMIN.
 - [x] **Âncora externa da trilha de auditoria** (v0.2.0-alpha.7): cabeça da cadeia no Log Analytics e em Blob imutável, verificação por comando e aviso na tela quando a exportação atrasa.
+- [x] **Role própria do coletor e testemunha na web** (v0.2.0-alpha.9): web e coletor com privilégios de banco separados e conexão própria no Key Vault; a tela de Configurações confere a âncora direto no Blob, sem passar pelo coletor.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
 - [x] **Certificados e segredos** (v0.2.0-alpha.1): só metadados, com alerta de vencimento, segredo de validade longa e aplicativo sem dono.
 - [x] **Devices da pessoa** (v0.2.0-alpha.1): Entra, Intune (opcional) e Google, sem MDM. Os computadores do AD local entram com o coletor on-premises.

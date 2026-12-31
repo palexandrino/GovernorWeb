@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { autorizarIdentificador } from "@/test/autorizacao";
+import { comoColetor, poolColetor } from "@/test/papeis";
 
 vi.mock("server-only", () => ({}));
 const { executarColeta } = await import("@/lib/coleta/executar");
@@ -15,6 +16,8 @@ const urlDona = process.env.DATABASE_URL_MIGRATE;
 if (!urlApp || !urlDona) throw new Error("Defina DATABASE_URL e DATABASE_URL_MIGRATE para os testes de banco.");
 const app = new Pool({ connectionString: urlApp, max: 2 });
 const dona = new Pool({ connectionString: urlDona, max: 2 });
+// Agendamento, execução e retenção são do processo coletor (role governorweb_coletor, issue #52).
+const coletor = poolColetor(2);
 
 let org: string;
 let admin: string;
@@ -22,7 +25,7 @@ let outroAdmin: string;
 let agendado: string;
 let manual: string;
 
-const agendar = async () => (await app.query("SELECT coleta_agendar_vencidas() AS n")).rows[0].n as number;
+const agendar = async () => (await coletor.query("SELECT coleta_agendar_vencidas() AS n")).rows[0].n as number;
 const coletasDe = async (conector: string) =>
   (await dona.query("SELECT origem, solicitada_por, estado FROM coleta WHERE conector_id = $1 ORDER BY criada_em", [conector])).rows as { origem: string; solicitada_por: string; estado: string }[];
 
@@ -54,6 +57,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.end();
+  await coletor.end();
   await dona.end();
 });
 
@@ -94,13 +98,22 @@ describe("coleta_agendar_vencidas", () => {
       await c.query("SELECT set_config('app.operador_id', $1, true)", [outroAdmin]);
       await expect(c.query("UPDATE conector SET agendamento_horas = 6, agendado_por = $1, agendado_em = now() WHERE id = $2", [admin, manual])).rejects.toThrow(/próprio ADMIN/);
       await c.query("ROLLBACK");
-      // Em nome próprio, sendo ADMIN, passa; e mudar outra coluna não esbarra no agendamento alheio
+      // Em nome próprio, sendo ADMIN, passa
       await c.query("BEGIN");
       await c.query("SELECT set_config('app.org_id', $1, true)", [org]);
       await c.query("SELECT set_config('app.operador_id', $1, true)", [outroAdmin]);
       await c.query("UPDATE conector SET agendamento_horas = 6, agendado_por = $1, agendado_em = now() WHERE id = $2", [outroAdmin, manual]);
-      await c.query("UPDATE conector SET nome = 'Agendado (renomeado)' WHERE id = $1", [agendado]);
       await c.query("ROLLBACK");
+      // O coletor atualizar o estado do conector agendado por outro não esbarra no agendamento alheio
+      const k = await coletor.connect();
+      try {
+        await k.query("BEGIN");
+        await k.query("SELECT set_config('app.org_id', $1, true), set_config('app.operador_id', $2, true)", [org, outroAdmin]);
+        expect((await k.query("UPDATE conector SET ultimo_erro = NULL WHERE id = $1", [agendado])).rowCount).toBe(1);
+        await k.query("ROLLBACK");
+      } finally {
+        k.release();
+      }
     } finally {
       c.release();
     }
@@ -123,10 +136,10 @@ describe("coleta_agendar_vencidas", () => {
     await dona.query("UPDATE coleta SET estado = 'EXECUTANDO', iniciada_em = now(), tentativas = 1 WHERE id = $1", [pendente]);
     await dona.query("UPDATE membro SET papel = 'LEITOR' WHERE organizacao_id = $1 AND operador_id = $2", [org, admin]);
     const chamadas: string[] = [];
-    const resultado = await executarColeta(
+    const resultado = await comoColetor(() => executarColeta(
       { coletaId: pendente, organizacaoId: org, conectorId: agendado, operadorId: admin, tentativa: 1 },
       { fetchImpl: (async (u: RequestInfo | URL) => { chamadas.push(String(u)); return new Response("{}", { status: 500 }); }) as typeof fetch, agora: () => new Date() },
-    );
+    ));
     await dona.query("UPDATE membro SET papel = 'ADMIN' WHERE organizacao_id = $1 AND operador_id = $2", [org, admin]);
     expect(resultado).toBe("FALHOU");
     expect(chamadas).toEqual([]);
@@ -140,8 +153,11 @@ describe("coleta_agendar_vencidas", () => {
   it("retenção do histórico: apaga só coletas encerradas há mais de 180 dias", async () => {
     await dona.query("INSERT INTO coleta (organizacao_id, conector_id, solicitada_por, estado, criada_em, concluida_em) VALUES ($1, $2, $3, 'CONCLUIDA', now() - interval '200 days', now() - interval '200 days')", [org, manual, admin]);
     const antes = (await coletasDe(manual)).length;
-    await app.query("SELECT coleta_aplicar_retencao()");
+    await coletor.query("SELECT coleta_aplicar_retencao()");
     expect((await coletasDe(manual)).length).toBe(antes - 1);
+    // A web não agenda nem aplica retenção (funções só do coletor).
+    await expect(app.query("SELECT coleta_aplicar_retencao()")).rejects.toMatchObject({ code: "42501" });
+    await expect(app.query("SELECT coleta_agendar_vencidas()")).rejects.toMatchObject({ code: "42501" });
   });
 
   it("o banco recusa intervalo fora da lista e agendamento sem autor", async () => {

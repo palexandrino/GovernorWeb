@@ -12,7 +12,8 @@ services:
     env_file: .env.coletor
     environment:
       # Dentro do compose, o banco é o serviço "db", não o localhost.
-      DATABASE_URL: ${DATABASE_URL_COMPOSE:-postgresql://governorweb_app:TROQUE@db:5432/governorweb}
+      # Role própria do coletor (governorweb_coletor), nunca a da web: o coletor confere na partida.
+      DATABASE_URL: ${DATABASE_URL_COLETOR_COMPOSE:-postgresql://governorweb_coletor:TROQUE@db:5432/governorweb}
     depends_on:
       db:
         condition: service_healthy

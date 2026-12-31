@@ -50,10 +50,10 @@ const MUTACOES = [
     delete t.resources.coletor;
   }],
   ["coletor recebe segredo do login do painel", (t) => {
-    t.variables.segredosColetor = "[concat(createArray('database-url'), createArray('nextauth-secret'))]";
+    t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), createArray('nextauth-secret'))]";
   }],
   ["chave do Google vai para o coletor mesmo com federação", (t) => {
-    t.variables.segredosColetor = "[concat(createArray('database-url'), createArray('gw-google-sa-email', 'gw-google-sa-key-pem'))]";
+    t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), createArray('gw-google-sa-email', 'gw-google-sa-key-pem'))]";
   }],
   ["Key Vault volta para access policies", (t) => {
     const cofre = lista(moduloBase(t).resources).find((r) => String(r.type).toLowerCase() === "microsoft.keyvault/vaults");
@@ -73,8 +73,8 @@ const MUTACOES = [
   ["papel de dados do Blob na conta inteira", (t) => {
     doTipo(t, "microsoft.authorization/roleassignments").scope = "[resourceId('Microsoft.Storage/storageAccounts', variables('nomeConta'))]";
   }],
-  ["web recebe a URL da âncora", (t) => {
-    recursoDe(t, "web").properties.template.containers[0].env = [{ name: "GW_ANCORA_BLOB_URL", value: "x" }];
+  ["web usa o client ID da identidade do coletor (para ler ou gravar como ele)", (t) => {
+    recursoDe(t, "web").properties.template.containers[0].env = [{ name: "GW_AZURE_CLIENT_ID", value: "[reference('identidadeColetor').clientId]" }];
   }],
   ["papel da âncora trocado por Storage Blob Data Owner (só o roleDefinitionId)", (t) => {
     doTipo(t, "microsoft.authorization/roleassignments").properties.roleDefinitionId = "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b')]";
@@ -136,6 +136,91 @@ const MUTACOES = [
   }],
   ["coletor sem a URL da âncora", (t) => {
     recursoDe(t, "coletor").properties.template.containers[0].env = "[variables('envSegredosColetor')]";
+  }],
+  // ─── Regra 9: conexão de banco por processo (issue #52) ───
+  ["coletor volta a receber a database-url da web (template)", (t) => {
+    t.variables.segredosColetor = "[concat(createArray('database-url-coletor', 'database-url'))]";
+  }],
+  ["módulo de segredos dá a database-url da web ao coletor", (t) => {
+    const m = moduloSegredos(t);
+    m.variables.segredosColetor = String(m.variables.segredosColetor).replace("createArray('database-url-coletor')", "createArray('database-url')");
+  }],
+  ["web ganha acesso à database-url-coletor", (t) => {
+    const m = moduloSegredos(t);
+    m.variables.segredosWeb = [...m.variables.segredosWeb, "database-url-coletor"];
+  }],
+  ["DATABASE_URL do coletor passa a vir da database-url da web", (t) => {
+    t.variables.variavelDoSegredo = { ...t.variables.variavelDoSegredo, "database-url": "DATABASE_URL" };
+    delete t.variables.variavelDoSegredo["database-url-coletor"];
+    t.variables.segredosColetor = String(t.variables.segredosColetor).replace("createArray('database-url-coletor')", "createArray('database-url')");
+  }],
+  ["database-url-coletor monta a role da web", (t) => {
+    const m = moduloSegredos(t);
+    const segredo = lista(m.resources).find((r) => String(r.name).includes("'database-url-coletor'"));
+    segredo.properties.value = String(segredo.properties.value).replace("governorweb_coletor:", "governorweb_app:");
+  }],
+  ["coletor alcança a database-url da web por nome montado com concat", (t) => {
+    const m = moduloSegredos(t);
+    const r = lista(m.resources).find((x) => String(x.type).toLowerCase() === "microsoft.authorization/roleassignments" && String(x.properties.principalId).includes("coletorPrincipalId"));
+    r.scope = "[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('cofreNome'), concat('database-', 'url'))]";
+  }],
+  ["web alcança a database-url-coletor por nome montado com concat", (t) => {
+    const m = moduloSegredos(t);
+    const r = lista(m.resources).find((x) => String(x.type).toLowerCase() === "microsoft.authorization/roleassignments" && String(x.properties.principalId).includes("webPrincipalId"));
+    r.scope = "[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('cofreNome'), concat('database-url', '-coletor'))]";
+  }],
+  ["web alcança a database-url-coletor por item montado com format na lista", (t) => {
+    const m = moduloSegredos(t);
+    m.variables.segredosWeb = [...m.variables.segredosWeb, "[format('database-url-{0}', 'coletor')]"];
+  }],
+  ["coletor alcança a database-url da web por concat de literais na lista", (t) => {
+    t.variables.segredosColetor = "[concat(createArray('database-url-coletor'), createArray(concat('database-', 'url')))]";
+  }],
+  ["web alcança a chave do tenant por item montado com format na lista", (t) => {
+    const m = moduloSegredos(t);
+    m.variables.segredosWeb = [...m.variables.segredosWeb, "[format('g{0}-ms-key-pem', 'w')]"];
+  }],
+  ["coletor alcança a database-url da web por union com parâmetro de valor padrão", (t) => {
+    const m = moduloSegredos(t);
+    m.parameters.extras = { type: "array", defaultValue: ["database-url"] };
+    m.variables.segredosColetor = `[union(${String(m.variables.segredosColetor).slice(1, -1)}, parameters('extras'))]`;
+  }],
+  ["web alcança segredos do coletor por union com parâmetro de valor padrão", (t) => {
+    const m = moduloSegredos(t);
+    m.parameters.extrasWeb = { type: "array", defaultValue: ["database-url-coletor", "gw-ms-key-pem"] };
+    m.variables.segredosWeb = "[union(createArray('database-url', 'nextauth-secret', 'totp-encryption-key', 'entra-client-id', 'entra-tenant-id', 'entra-client-secret'), parameters('extrasWeb'))]";
+  }],
+  ["database-url da web com a role do coletor e a da web escondida no fim da URL", (t) => {
+    const m = moduloSegredos(t);
+    const segredo = lista(m.resources).find((r) => /'database-url'\)\]$/.test(String(r.name)));
+    segredo.properties.value = String(segredo.properties.value).replace("governorweb_app:", "governorweb_coletor:").replace("sslmode=require", "sslmode=require&application_name=postgresql://governorweb_app:x");
+  }],
+  ["segundo GW_ANCORA_BLOB_URL na web, por variável no concat do env", (t) => {
+    const c = recursoDe(t, "web").properties.template.containers[0];
+    t.variables.envTestemunha = [{ name: "GW_ANCORA_BLOB_URL", value: "https://x.blob.core.windows.net/c" }];
+    c.env = `[concat(${String(c.env).slice(1, -1)}, variables('envTestemunha'))]`;
+  }],
+  ["web passa a ler a conexão do coletor", (t) => {
+    recursoDe(t, "web").properties.template.containers[0].env = [{ name: "DATABASE_URL", secretRef: "database-url-coletor" }];
+  }],
+  // ─── Testemunha da âncora na web (issue #52) ───
+  ["web ganha gravação no container da âncora", (t) => {
+    const r = lista(moduloAncora(t).resources).find((x) => String(x.type).toLowerCase() === "microsoft.authorization/roleassignments" && String(x.properties.principalId).includes("webPrincipalId"));
+    r.properties.roleDefinitionId = "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]";
+  }],
+  ["leitura de testemunha vai para o coletor no lugar da web", (t) => {
+    recursoDe(t, "ancora").properties.parameters.webPrincipalId = { value: "[reference('identidadeColetor').principalId]" };
+  }],
+  ["testemunha da web ligada antes de o coletor gravar no Blob", (t) => {
+    const c = recursoDe(t, "web").properties.template.containers[0];
+    c.env = String(c.env).replace("and(variables('comColetor'), parameters('ancoraBlobAtiva'))", "variables('comColetor')");
+  }],
+  ["ancoraBlobAtiva citada fora da condição da URL da testemunha", (t) => {
+    const c = recursoDe(t, "web").properties.template.containers[0];
+    c.env = String(c.env).replace("if(and(variables('comColetor'), parameters('ancoraBlobAtiva')), createArray(", "if(variables('comColetor'), createArray(createObject('name', 'GW_X', 'value', string(parameters('ancoraBlobAtiva'))), ");
+  }],
+  ["web recebe os destinos de gravação da âncora", (t) => {
+    recursoDe(t, "web").properties.template.containers[0].env = [{ name: "GW_ANCORA_DESTINOS", value: "log,blob" }];
   }],
 ];
 

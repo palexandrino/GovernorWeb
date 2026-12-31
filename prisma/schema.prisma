@@ -103,10 +103,10 @@ model Conector {
   tipo                 String
   nome                 String
   identificadorExterno String    @map("identificador_externo")
-  estado               String    @default("PENDENTE")
+  estado               String    @default(dbgenerated("'PENDENTE'::text")) // padrão no banco: a web não grava o estado (issue #52)
   ultimaColetaEm       DateTime? @map("ultima_coleta_em") @db.Timestamptz(6)
-  criadoEm             DateTime  @default(now()) @map("criado_em") @db.Timestamptz(6)
-  configuracao         Json      @default("{}")
+  criadoEm             DateTime  @default(dbgenerated("now()")) @map("criado_em") @db.Timestamptz(6)
+  configuracao         Json      @default(dbgenerated("'{}'::jsonb"))
   ultimoErro           String?   @map("ultimo_erro")
   /// Coleta automática: 1, 6, 12 ou 24 horas (nulo = manual).
   agendamentoHoras     Int?      @map("agendamento_horas")
@@ -360,12 +360,12 @@ model Coleta {
   organizacaoId String    @map("organizacao_id") @db.Uuid
   conectorId    String    @map("conector_id") @db.Uuid
   solicitadaPor String    @map("solicitada_por") @db.Uuid
-  estado        String    @default("PENDENTE")
-  criadaEm      DateTime  @default(now()) @map("criada_em") @db.Timestamptz(6)
+  estado        String    @default(dbgenerated("'PENDENTE'::text")) // padrão no banco: a web só enfileira (issue #52)
+  criadaEm      DateTime  @default(dbgenerated("now()")) @map("criada_em") @db.Timestamptz(6)
   iniciadaEm    DateTime? @map("iniciada_em") @db.Timestamptz(6)
   concluidaEm   DateTime? @map("concluida_em") @db.Timestamptz(6)
-  tentativas    Int       @default(0)
-  resumo        Json      @default("{}")
+  tentativas    Int       @default(dbgenerated("0"))
+  resumo        Json      @default(dbgenerated("'{}'::jsonb"))
   erro          String?
   /// COMPLETA (coleta normal) ou TESTE (só valida token e consentimento, sem gravar).
   modo          String    @default("COMPLETA")

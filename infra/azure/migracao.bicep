@@ -40,6 +40,10 @@ param senhaDona string
 @secure()
 param senhaApp string = ''
 
+@secure()
+@description('Senha da role governorweb_coletor. Vazia = a role fica como está (não desliga um coletor existente).')
+param senhaColetor string = ''
+
 var sufixo = uniqueString(resourceGroup().id, prefixo)
 
 resource identidade 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
@@ -75,6 +79,7 @@ module migracao 'modulos/migracao.bicep' = {
     postgresAdminSenha: postgresAdminSenha
     senhaDona: senhaDona
     senhaApp: senhaApp
+    senhaColetor: senhaColetor
   }
 }
 

@@ -12,12 +12,13 @@ import { config } from "dotenv";
 config({ path: process.env.GW_ENV_FILE ?? ".env.coletor", quiet: true });
 config({ quiet: true });
 import { hostname } from "node:os";
-import { agendarColetasVencidas, aplicarRetencaoColetas, aplicarRetencaoGeral, registrarHeartbeat, reivindicarColeta } from "@/lib/db/prisma";
+import { agendarColetasVencidas, aplicarRetencaoColetas, aplicarRetencaoGeral, registrarHeartbeat, reivindicarColeta, roleDoBanco } from "@/lib/db/prisma";
 import { HEARTBEAT_MS } from "@/lib/coleta/operacao";
 import { executarColeta } from "@/lib/coleta/executar";
 import { Ancorador } from "@/lib/ancora/exportar";
 import { destinosDoAmbiente, ErroAncora, lerAncorasDoBlob } from "@/lib/ancora/destinos";
 import { log } from "@/lib/log";
+import { conferirRoleColetor, ErroRoleColetor } from "@/lib/db/papeis";
 
 const INTERVALO_MS = Math.max(Number(process.env.GW_COLETOR_INTERVALO_MS ?? 15_000), 2_000);
 // Retenção da timeline (LGPD) em todas as organizações, mesmo sem coleta nova.
@@ -101,6 +102,8 @@ process.on("SIGTERM", () => (encerrar = true));
 process.on("SIGINT", () => (encerrar = true));
 
 async function principal() {
+  // Role própria do coletor (issue #52): com outra, recusa partir.
+  conferirRoleColetor(await roleDoBanco());
   // Configuração da âncora inválida derruba a partida: melhor do que rodar sem âncora sem ninguém saber.
   const destinosAncora = destinosDoAmbiente();
   ancorador = new Ancorador(destinosAncora);
@@ -128,6 +131,6 @@ async function principal() {
 }
 
 principal().catch((erro) => {
-  log.erro("coletor não iniciou", { erro: erro instanceof Error ? erro.name : "desconhecido", ...(erro instanceof ErroAncora ? { motivo: erro.message } : {}) });
+  log.erro("coletor não iniciou", { erro: erro instanceof Error ? erro.name : "desconhecido", ...(erro instanceof ErroAncora || erro instanceof ErroRoleColetor ? { motivo: erro.message } : {}) });
   process.exit(1);
 });

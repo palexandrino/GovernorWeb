@@ -25,6 +25,15 @@ for v in GW_IMAGEM GW_IPS_PERMITIDOS GW_PG_ADMIN_SENHA GW_PG_APP_SENHA GW_NEXTAU
          GW_TOTP_CHAVE GW_ENTRA_CLIENT_ID GW_ENTRA_TENANT_ID GW_ENTRA_CLIENT_SECRET; do
   if [[ -z "${!v:-}" ]]; then echo "Variável $v ausente." >&2; exit 1; fi
 done
+# Coletor com role própria no banco (issue #52): senha obrigatória e diferente da senha da web.
+if [[ "$alvo" == "containerapps" && -n "${GW_IMAGEM_COLETOR:-}" ]]; then
+  if [[ -z "${GW_PG_COLETOR_SENHA:-}" ]]; then
+    echo "Variável GW_PG_COLETOR_SENHA ausente (o coletor tem role própria no banco)." >&2; exit 1
+  fi
+  if [[ "$GW_PG_COLETOR_SENHA" == "$GW_PG_APP_SENHA" ]]; then
+    echo "GW_PG_COLETOR_SENHA precisa ser diferente de GW_PG_APP_SENHA." >&2; exit 1
+  fi
+fi
 if [[ -n "${GW_IMAGEM_MIGRACAO:-}" && -z "${GW_PG_DONA_SENHA:-}" ]]; then
   echo "Variável GW_PG_DONA_SENHA ausente (necessária para a migração)." >&2; exit 1
 fi
@@ -64,6 +73,7 @@ echo "== 1/3 Base e segredos"
 PAPEIS_DADOS_COFRE="Key Vault Secrets User|Key Vault Secrets Officer|Key Vault Administrator|Key Vault Data Access Administrator|Key Vault Reader"
 cofre_id() { az keyvault list -g "$grupo" --query "[?starts_with(name, '${GW_PREFIXO:-gwlab}kv')].id | [0]" -o tsv; }
 principal_web() { az identity show -g "$grupo" -n "${GW_PREFIXO:-gwlab}-id" --query principalId -o tsv 2>/dev/null || true; }
+principal_coletor() { az identity show -g "$grupo" -n "${GW_PREFIXO:-gwlab}-coletor-id" --query principalId -o tsv 2>/dev/null || true; }
 
 # Remove papel de dados da web no escopo do cofre inteiro. Atribuições herdadas (resource group,
 # assinatura) não são apagadas pelo script: conferir_acesso_web aborta o deploy e mostra quais são.
@@ -90,6 +100,37 @@ conferir_acesso_web() {
       '.[] | select(.roleDefinitionName | test("^(" + $papeis + ")$")) | .scope | select((ascii_downcase | test("/secrets/(database-url|nextauth-secret|totp-encryption-key|entra-client-id|entra-tenant-id|entra-client-secret)$")) | not)')"
   if [[ -n "$indevidos" ]]; then
     echo "ERRO: a identidade da web tem acesso a dados do Key Vault fora dos próprios segredos:" >&2
+    echo "$indevidos" >&2
+    exit 1
+  fi
+}
+
+# Até a v0.2.0-alpha.8 o coletor lia a database-url da web. O deploy incremental não apaga a
+# atribuição antiga: ela sai no fim, depois que a revisão nova do coletor (com a database-url-coletor)
+# subiu. Se a migração falhar, o coletor antigo continua com a conexão dele (issue #52).
+remover_acesso_coletor_banco_web() {
+  local principal id
+  principal="$(principal_coletor)"
+  [[ -n "$principal" ]] || return 0
+  while read -r id; do
+    [[ -n "$id" ]] || continue
+    echo "   removendo acesso do coletor à database-url da web: $id"
+    az role assignment delete --ids "$id" > /dev/null
+  done < <(az role assignment list --all --assignee "$principal" -o json \
+    | jq -r --arg papeis "$PAPEIS_DADOS_COFRE" \
+      '.[] | select((.roleDefinitionName | test("^(" + $papeis + ")$")) and ((.scope | ascii_downcase) | test("/secrets/database-url$"))) | .id')
+}
+
+# O coletor só pode ter papel de dados do cofre nos segredos dele; senão o deploy é abortado.
+conferir_acesso_coletor() {
+  local principal indevidos
+  principal="$(principal_coletor)"
+  [[ -n "$principal" ]] || return 0
+  indevidos="$(az role assignment list --all --assignee "$principal" -o json \
+    | jq -r --arg papeis "$PAPEIS_DADOS_COFRE" \
+      '.[] | select(.roleDefinitionName | test("^(" + $papeis + ")$")) | .scope | select((ascii_downcase | test("/secrets/(database-url-coletor|gw-[a-z0-9-]+)$")) | not)')"
+  if [[ -n "$indevidos" ]]; then
+    echo "ERRO: a identidade do coletor tem acesso a dados do Key Vault fora dos próprios segredos:" >&2
     echo "$indevidos" >&2
     exit 1
   fi
@@ -132,3 +173,5 @@ fi
 echo "== 3/3 Aplicação"
 com_nova_tentativa implantar_principal true aplicacao
 conferir_acesso_web
+remover_acesso_coletor_banco_web
+conferir_acesso_coletor

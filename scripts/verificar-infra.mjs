@@ -18,9 +18,14 @@
 //  8. Âncora da auditoria (E1): conta sem chave compartilhada, sem acesso público (nem pela rede),
 //     só HTTPS com TLS 1.2, sem replicação entre tenants e com imutabilidade por versão; serviço
 //     Blob com versionamento e diagnóstico; container com política de imutabilidade (retenção mínima
-//     de 30 dias, sem append protegido); trava contra exclusão; alerta de batimento; e um único papel
-//     no armazenamento: Storage Blob Data Contributor, só no container e só para o coletor (conferido
-//     pelo valor que o template de cima passa ao módulo).
+//     de 30 dias, sem append protegido); trava contra exclusão; alerta de batimento; e só dois papéis
+//     no armazenamento, ambos no container: Storage Blob Data Contributor para o coletor e Storage
+//     Blob Data Reader para a web (testemunha, issue #52), conferidos pelo valor que o template de
+//     cima passa ao módulo. A web recebe só a URL do container, nunca a configuração de gravação.
+//  9. Banco por processo (issue #52): a database-url monta a role governorweb_app e a
+//     database-url-coletor, a governorweb_coletor. A web nunca alcança nem referencia a conexão do
+//     coletor; o coletor nunca alcança nem referencia a da web, e a DATABASE_URL dele vem da
+//     database-url-coletor.
 //
 // As variáveis referenciadas por um recurso são expandidas antes da análise, então um
 // concat() ou uma lista em variável não escondem um segredo da checagem.
@@ -48,6 +53,7 @@ const PAPEIS_BLOB = new Map([
   ["b24988ac-6180-42a0-ab88-20f7382dd24c", "Contributor"],
 ]);
 const PAPEL_ANCORA = "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
+const PAPEL_TESTEMUNHA = "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1";
 
 /** Expande variables('x') de uma expressão (um nível por rodada, até 5). */
 function expandirExpressao(valor, template) {
@@ -84,7 +90,9 @@ function expandido(r, template) {
     if (nomes.length === 0) break;
     for (const n of nomes) {
       vistas.add(n);
-      const v = template.variables ? Object.getOwnPropertyDescriptor(template.variables, n)?.value : undefined;
+      // Variáveis de "for" do Bicep viram entradas de variables.copy no ARM.
+      const copia = Array.isArray(template.variables?.copy) ? template.variables.copy.find((c) => c?.name === n) : undefined;
+      const v = template.variables ? (Object.getOwnPropertyDescriptor(template.variables, n)?.value ?? copia) : undefined;
       if (v !== undefined) texto += `\n${n}=${JSON.stringify(v)}`;
     }
   }
@@ -92,6 +100,53 @@ function expandido(r, template) {
 }
 
 const tipo = (r) => String(r?.type ?? "").toLowerCase();
+// Nomes exatos (com aspas) para não confundir database-url com database-url-coletor.
+const citaBancoWeb = (texto) => /['"]database-url['"]/.test(texto);
+const citaBancoColetor = (texto) => /['"]database-url-coletor['"]/.test(texto);
+// Nomes permitidos em cada lista de acesso a segredos (regra 9). Cada item precisa ser literal.
+const NOMES_WEB = new Set(["database-url", "nextauth-secret", "totp-encryption-key", "entra-client-id", "entra-tenant-id", "entra-client-secret"]);
+const NOMES_COLETOR = new Set(["database-url-coletor", "gw-ms-client-id", "gw-ms-cert-pem", "gw-ms-key-pem", "gw-google-sa-email", "gw-google-sa-key-pem"]);
+
+/**
+ * Confere uma lista de segredos por ESTRUTURA (lista de permissão, não de proibição):
+ *  - array literal: cada item é string literal do conjunto permitido;
+ *  - expressão ARM: só as funções concat, if, createArray, and, or, not, empty, variables e
+ *    parameters; variables só de flags `com…`; parameters só dentro de empty(...) (condição);
+ *    todo literal da expressão está em createArray (e é permitido) ou é nome de flag/parâmetro.
+ * Assim, union, format, concat de literais, parâmetro com valor padrão ou variável como item
+ * não escondem qual segredo é alcançado.
+ */
+const FUNCOES_LISTA = new Set(["concat", "if", "createArray", "and", "or", "not", "empty", "variables", "parameters"]);
+function conferirListaSegredos(valor, permitidos, { exigirArray = false } = {}) {
+  const problemas = [];
+  if (Array.isArray(valor)) {
+    for (const item of valor) if (typeof item !== "string" || item.startsWith("[") || !permitidos.has(item)) problemas.push(`item fora da lista permitida: ${JSON.stringify(item)}`);
+    return problemas;
+  }
+  if (exigirArray) return [`a lista precisa ser um array literal: ${String(valor ?? "").slice(0, 80)}`];
+  const texto = String(valor ?? "");
+  if (!/^\[.*\]$/s.test(texto)) return [`lista em formato inesperado: ${texto.slice(0, 80)}`];
+  const corpo = texto.slice(1, -1);
+  for (const m of corpo.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) if (!FUNCOES_LISTA.has(m[1] ?? "")) problemas.push(`função não permitida na lista: ${m[1]}`);
+  for (const m of corpo.matchAll(/variables\('([^']*)'\)/g)) if (!/^com[A-Z][A-Za-z]*$/.test(m[1] ?? "")) problemas.push(`variável não permitida na lista: ${m[1]}`);
+  const semCondicao = corpo.replace(/empty\(parameters\('[A-Za-z0-9_]+'\)\)/g, "");
+  if (/parameters\(/.test(semCondicao)) problemas.push("parâmetro usado fora de empty(...) na lista");
+  // Itens: argumentos de createArray, só 'literal' permitido.
+  let restante = semCondicao.replace(/variables\('com[A-Za-z]*'\)/g, "");
+  restante = restante.replace(/createArray\(([^()]*)\)/g, (_, args) => {
+    const lista = String(args).trim();
+    if (lista) {
+      for (const arg of lista.split(",").map((a) => a.trim())) {
+        const literal = /^'([a-z0-9-]+)'$/.exec(arg)?.[1];
+        if (!literal || !permitidos.has(literal)) problemas.push(`item fora da lista permitida: ${arg}`);
+      }
+    }
+    return "LISTA";
+  });
+  // Sobrou literal fora de createArray ou de nome de flag/parâmetro: recusa.
+  if (restante.includes("'")) problemas.push("literal fora de createArray na lista");
+  return problemas;
+}
 const temSegredoColetor = (texto) => /['"]gw-/i.test(texto);
 const citaSegredoPainel = (texto) => SEGREDOS_PAINEL.filter((s) => texto.includes(`'${s}'`) || texto.includes(`"${s}"`));
 
@@ -110,9 +165,11 @@ export function verificarTemplate(t, rotulo = "template") {
       const escopo = String(r.scope ?? "");
       const noArmazenamento = /Microsoft\.Storage\//i.test(escopo);
       if (papelBlob || noArmazenamento) {
-        if (!papelBlob || papelBlob[0] !== PAPEL_ANCORA) falhar(`${onde}: papel ${papelBlob?.[1] ?? papelId} no armazenamento (só Storage Blob Data Contributor é permitido)`);
+        const principalBlob = String(r.properties?.principalId ?? "");
+        if (!papelBlob || (papelBlob[0] !== PAPEL_ANCORA && papelBlob[0] !== PAPEL_TESTEMUNHA)) falhar(`${onde}: papel ${papelBlob?.[1] ?? papelId} no armazenamento (só Storage Blob Data Contributor do coletor e Reader da web)`);
         if (!/blobServices\/containers/i.test(escopo)) falhar(`${onde}: papel de dados do Blob fora do escopo do container da âncora (${escopo || "escopo do deploy"})`);
-        if (!/^\[parameters\('coletorPrincipalId'\)\]$/.test(String(r.properties?.principalId ?? ""))) falhar(`${onde}: papel de dados do Blob para outra identidade que não o coletor`);
+        if (papelBlob?.[0] === PAPEL_ANCORA && !/^\[parameters\('coletorPrincipalId'\)\]$/.test(principalBlob)) falhar(`${onde}: papel de gravação do Blob para outra identidade que não o coletor`);
+        if (papelBlob?.[0] === PAPEL_TESTEMUNHA && !/^\[parameters\('webPrincipalId'\)\]$/.test(principalBlob)) falhar(`${onde}: papel de leitura do Blob para outra identidade que não a web`);
       }
     }
 
@@ -166,6 +223,26 @@ export function verificarTemplate(t, rotulo = "template") {
       const principal = JSON.stringify(r.properties?.principalId ?? "");
       if (/webPrincipalId/.test(principal) && temSegredoColetor(texto)) falhar(`${onde}: a identidade da web alcança um segredo do coletor`);
       if (/coletorPrincipalId|identidadeColetor/i.test(principal)) for (const s of citaSegredoPainel(texto)) falhar(`${onde}: a identidade do coletor alcança ${s}`);
+      // 9. Escopo de papel em segredo só no formato conhecido: a lista do próprio processo, item a item.
+      //    Nome montado por expressão (concat, replace) esconderia qual segredo é alcançado.
+      if (/Microsoft\.KeyVault\/vaults\/secrets/i.test(escopo)) {
+        const lista = /webPrincipalId/.test(principal) ? "segredosWeb" : /coletorPrincipalId|identidadeColetor/i.test(principal) ? "segredosColetor" : null;
+        const esperado = lista && `[resourceId('Microsoft.KeyVault/vaults/secrets', parameters('cofreNome'), variables('${lista}')[copyIndex()])]`;
+        if (escopo !== esperado) falhar(`${onde}: papel em segredo com escopo fora do formato esperado (${escopo})`);
+      }
+      // 9. Cada identidade só alcança a conexão de banco do próprio processo.
+      if (/webPrincipalId/.test(principal) && citaBancoColetor(texto)) falhar(`${onde}: a identidade da web alcança a database-url-coletor`);
+      if (/coletorPrincipalId|identidadeColetor/i.test(principal) && citaBancoWeb(texto)) falhar(`${onde}: a identidade do coletor alcança a database-url da web`);
+    }
+
+    // 9. Conexões de banco: cada segredo monta a role do seu processo.
+    if (tipo(r) === "microsoft.keyvault/vaults/secrets") {
+      const nomeSegredo = String(r.name ?? "");
+      const valor = String(r.properties?.value ?? "");
+      // Nome literal e conexão começando pela role do processo (nada de outra URL escondida no meio).
+      if (!/^\[format\('\{0\}\/\{1\}', parameters\('cofreNome'\), '[a-z0-9-]+'\)\]$/.test(nomeSegredo)) falhar(`${onde}: segredo com nome não literal (${nomeSegredo})`);
+      if (citaBancoColetor(nomeSegredo) && !valor.startsWith("[format('postgresql://governorweb_coletor:{0}@")) falhar(`${onde}: database-url-coletor não usa a role governorweb_coletor`);
+      if (citaBancoWeb(nomeSegredo) && !valor.startsWith("[format('postgresql://governorweb_app:{0}@")) falhar(`${onde}: database-url não usa a role governorweb_app`);
     }
 
     // 6. Key Vault
@@ -185,6 +262,8 @@ export function verificarTemplate(t, rotulo = "template") {
     const ids = Object.keys(web.r.identity?.userAssignedIdentities ?? {});
     if (ids.length !== 1) falhar(`a web tem ${ids.length} identidades (esperada uma)`);
     if (ids.some((i) => /coletor/i.test(i))) falhar("a web usa a identidade do coletor");
+    if (/identidadeColetor/.test(texto)) falhar("a web referencia a identidade do coletor");
+    if (citaBancoColetor(texto)) falhar("a web referencia a database-url-coletor");
   }
 
   // 5. Coletor
@@ -196,7 +275,11 @@ export function verificarTemplate(t, rotulo = "template") {
     if (coletor.r.properties?.configuration?.ingress) falhar("o coletor tem ingress");
     const ids = Object.keys(coletor.r.identity?.userAssignedIdentities ?? {});
     if (ids.length !== 1 || !/coletor/i.test(ids[0] ?? "")) falhar("o coletor não usa só a identidade própria");
-    for (const s of citaSegredoPainel(expandido(coletor.r, coletor.template))) falhar(`o coletor referencia ${s}`);
+    const textoColetor = expandido(coletor.r, coletor.template);
+    for (const s of citaSegredoPainel(textoColetor)) falhar(`o coletor referencia ${s}`);
+    // 9. O coletor usa a própria conexão: a database-url-coletor vira a DATABASE_URL dele.
+    if (citaBancoWeb(textoColetor)) falhar("o coletor referencia a database-url da web");
+    if (!/["']database-url-coletor["']\s*:\s*["']DATABASE_URL["']/.test(textoColetor)) falhar("a DATABASE_URL do coletor não vem da database-url-coletor");
   }
 
   // 7. Chave do Google condicionada à ausência de federação (template de cima e módulo de segredos)
@@ -207,7 +290,19 @@ export function verificarTemplate(t, rotulo = "template") {
   for (const [onde, valor] of listas) {
     const texto = JSON.stringify(valor ?? "");
     if (texto.includes("gw-google-sa-key-pem") && !/googleWifAudience|comGoogleChave/.test(texto)) falhar(`${onde}: chave do Google entregue ao coletor mesmo com federação`);
+    // 9. A lista de segredos do coletor nunca inclui a conexão da web.
+    if (citaBancoWeb(texto.replace(/\\"/g, '"'))) falhar(`${onde}: o coletor recebe a database-url da web`);
   }
+  // 9. A lista de segredos da web nunca inclui a conexão do coletor.
+  const varsSegredos = todos.find((x) => x.nome === "gravacaoSegredos")?.r?.properties?.template?.variables;
+  const segredosWeb = JSON.stringify(varsSegredos?.segredosWeb ?? "");
+  if (citaBancoColetor(segredosWeb.replace(/\\"/g, '"'))) falhar("segredosWeb (módulo): a web recebe a database-url-coletor");
+  // 9. Cada item das listas é literal e pertence ao processo certo (pega nome montado por expressão).
+  if (varsSegredos) {
+    for (const p of conferirListaSegredos(varsSegredos.segredosWeb, NOMES_WEB, { exigirArray: true })) falhar(`segredosWeb (módulo): ${p}`);
+    for (const p of conferirListaSegredos(varsSegredos.segredosColetor, NOMES_COLETOR)) falhar(`segredosColetor (módulo): ${p}`);
+  }
+  if (t.variables?.segredosColetor !== undefined) for (const p of conferirListaSegredos(t.variables.segredosColetor, NOMES_COLETOR)) falhar(`segredosColetor (template): ${p}`);
 
   // 8. Com coletor, existe a conta imutável da âncora, o módulo recebe a identidade do coletor e o coletor recebe a URL.
   const moduloAncora = todos.find((x) => x.caminho === "raiz" && tipo(x.r) === "microsoft.resources/deployments" && x.r.properties?.template?.resources && JSON.stringify(x.r.properties.template.resources).includes("immutabilityPolicies"));
@@ -215,11 +310,24 @@ export function verificarTemplate(t, rotulo = "template") {
   const principalAncora = String(typeof parametroPrincipal === "string" ? parametroPrincipal : (parametroPrincipal?.value ?? ""));
   const formatoEsperado = /^\[if\(variables\('comColetor'\), createObject\('value', reference\('identidadeColetor'\)\.principalId\), createObject\('value', ''\)\)\]$/;
   if (moduloAncora && !formatoEsperado.test(principalAncora)) falhar("o módulo da âncora recebe outra identidade que não a do coletor");
+  // A testemunha da web recebe a identidade da web (nunca a do coletor) ou nenhuma.
+  const parametroWeb = moduloAncora?.r.properties?.parameters?.webPrincipalId;
+  const principalWebAncora = String(typeof parametroWeb === "string" ? parametroWeb : (parametroWeb?.value ?? ""));
+  if (moduloAncora && principalWebAncora && principalWebAncora !== "[reference('identidade').principalId]") falhar("o módulo da âncora dá a leitura de testemunha a outra identidade que não a da web");
   if (coletor) {
     if (!todos.some((x) => tipo(x.r) === "microsoft.storage/storageaccounts")) falhar("coletor sem a conta imutável da âncora de auditoria");
     if (!expandido(coletor.r, coletor.template).includes("GW_ANCORA_BLOB_URL")) falhar("o coletor não recebe GW_ANCORA_BLOB_URL");
   }
-  if (web && /GW_ANCORA|ancora/i.test(expandido(web.r, web.template))) falhar("a web recebe configuração da âncora de auditoria");
+  // A web só recebe a URL do container (testemunha); destinos, arquivo e intervalo são do coletor.
+  if (web && /GW_ANCORA_(?!BLOB_URL\b)/.test(expandido(web.r, web.template))) falhar("a web recebe configuração de gravação da âncora de auditoria");
+  // A testemunha só liga junto com a gravação no Blob (antes disso o container está vazio e a tela daria falso alarme).
+  // Sobre o texto expandido: uma variável no concat do env não esconde outra entrada da URL.
+  const envWeb = web ? expandido(web.r, web.template) : "";
+  if (web && envWeb.includes("GW_ANCORA_BLOB_URL")) {
+    // A entrada precisa estar dentro do if(...) cuja condição é exatamente comColetor e ancoraBlobAtiva.
+    const guardada = /if\(and\(variables\('comColetor'\), parameters\('ancoraBlobAtiva'\)\), createArray\(createObject\('name', 'GW_ANCORA_BLOB_URL'/.test(envWeb);
+    if (!guardada || envWeb.split("GW_ANCORA_BLOB_URL").length !== 2) falhar("a web recebe a URL da âncora sem depender de ancoraBlobAtiva");
+  }
 
   return falhas;
 }

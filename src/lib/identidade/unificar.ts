@@ -193,7 +193,8 @@ export async function unificarPessoas(
   }
   for (const v of plano.vinculos) {
     const pessoaId = v.destino.startsWith("nova:") ? idNova.get(v.destino) : v.destino;
-    if (pessoaId) await tx.conta.update({ where: { id: v.contaId }, data: { pessoaId } });
+    // Só se o vínculo não foi fixado por um ADMIN entre o plano e a gravação (o banco também recusa).
+    if (pessoaId) await tx.conta.updateMany({ where: { id: v.contaId, pessoaFixada: false }, data: { pessoaId } });
   }
   if (plano.desvinculos.length) await tx.conta.updateMany({ where: { id: { in: plano.desvinculos }, pessoaFixada: false }, data: { pessoaId: null } });
 

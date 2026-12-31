@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { autorizarIdentificador } from "@/test/autorizacao";
+import { comoColetor } from "@/test/papeis";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({ redirect: () => { throw new Error("redirect"); } }));
@@ -88,8 +89,13 @@ beforeAll(async () => {
   // Ambiente mínimo: um conector coletado agora, contas com e sem MFA, uma privilegiada e constatações.
   const tenant = randomUUID();
   await autorizarIdentificador(dona, org, "MICROSOFT", tenant);
-  await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
-    const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant demo", identificadorExterno: tenant, ultimaColetaEm: new Date() } });
+  const conectorId = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) =>
+    (await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant demo", identificadorExterno: tenant } })).id,
+  );
+  // Contas, papéis, constatações e a última coleta vêm do coletor: gravados com a role dele (issue #52).
+  await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
+    const c = { id: conectorId };
+    await tx.conector.update({ where: { id: conectorId }, data: { ultimaColetaEm: new Date() } });
     const base = { organizacaoId: org, conectorId: c.id, tipo: "USUARIO", habilitada: true };
     const adm = await tx.conta.create({ data: { ...base, idExterno: "adm", mfaRegistrado: false } });
     await tx.conta.create({ data: { ...base, idExterno: "a", mfaRegistrado: true } });
@@ -100,7 +106,7 @@ beforeAll(async () => {
     await tx.constatacao.create({ data: { organizacaoId: org, regra: "ADMIN_SEM_MFA", chave: adm.id, severidade: "CRITICA", titulo: "Administrador sem MFA" } });
     await tx.constatacao.create({ data: { organizacaoId: org, regra: "CONTA_ORFA", chave: "x", severidade: "ALTA", titulo: "Conta órfã" } });
     await tx.constatacao.create({ data: { organizacaoId: org, regra: "CONTA_ORFA", chave: "y", severidade: "ALTA", titulo: "Conta órfã", resolvidaEm: new Date() } });
-  });
+  }));
 });
 
 afterAll(async () => {

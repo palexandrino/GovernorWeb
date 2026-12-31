@@ -7,6 +7,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { autorizarIdentificador } from "@/test/autorizacao";
+import { comoColetor } from "@/test/papeis";
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -78,14 +79,18 @@ beforeAll(async () => {
   // Uma pessoa com uma conta, para as rotas de vínculo e de timeline.
   const tenantBase = randomUUID();
   await autorizarIdentificador(dona, org, "MICROSOFT", tenantBase);
-  [pessoa, conta] = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
-    const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Base", identificadorExterno: tenantBase } });
+  const conectorBase = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) =>
+    (await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Base", identificadorExterno: tenantBase } })).id,
+  );
+  // Pessoa e conta vêm da coleta: gravadas com a role do coletor (issue #52).
+  [pessoa, conta] = await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
+    const c = { id: conectorBase };
     const p = await tx.pessoa.create({ data: { organizacaoId: org, nomeExibicao: "Ana Teste", emailPrincipal: `ana-${sufixo}@exemplo.test` } });
     const ct = await tx.conta.create({
       data: { organizacaoId: org, conectorId: c.id, idExterno: "u-ana", tipo: "USUARIO", login: `ana-${sufixo}@exemplo.test`, nomeExibicao: "Ana Teste", habilitada: true, pessoaId: p.id },
     });
     return [p.id, ct.id];
-  });
+  }));
 });
 
 afterAll(async () => {
@@ -240,10 +245,10 @@ describe("conectores e coletas", () => {
     const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para remover", tenantId }));
     const { id } = (await criado.json()) as { id: string };
     const quando = new Date();
-    await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
+    await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
       await tx.$executeRaw`SELECT evento_garantir_particao(${quando}::timestamptz)`;
-      await tx.evento.create({ data: { organizacaoId: org, conectorId: id, idExterno: "e1", ocorridoEm: quando, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" } });
-    });
+      await tx.evento.createMany({ data: [{ organizacaoId: org, conectorId: id, idExterno: "e1", ocorridoEm: quando, classeUid: 3002, atividade: "Login", resultado: "SUCESSO", fonte: "ENTRA_LOGIN" }] });
+    }));
     expect((await rotaConector.DELETE(pedido("DELETE"), ctx("nao-uuid"))).status).toBe(404);
     expect((await rotaConector.DELETE(pedido("DELETE"), ctx(id))).status).toBe(200);
     expect((await dona.query("SELECT count(*)::int AS n FROM evento WHERE conector_id = $1", [id])).rows[0].n).toBe(0);
@@ -325,7 +330,10 @@ describe("filtros da timeline no banco (issue #34)", () => {
     const base = new Date("2026-12-20T12:00:00Z");
     const tenantOutro = randomUUID();
     await autorizarIdentificador(dona, org, "MICROSOFT", tenantOutro);
-    await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
+    const outroId = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) =>
+      (await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Outro tenant", identificadorExterno: tenantOutro } })).id,
+    );
+    await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
       const c = await tx.conta.findUniqueOrThrow({ where: { id: conta }, select: { conectorId: true, login: true } });
       await tx.$executeRaw`SELECT evento_garantir_particao(${base}::timestamptz)`;
       await tx.evento.createMany({
@@ -339,9 +347,9 @@ describe("filtros da timeline no banco (issue #34)", () => {
         ],
       });
       // Mesmo UPN em outro tenant da organização: também NÃO é sobre a pessoa.
-      const outro = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Outro tenant", identificadorExterno: tenantOutro } });
-      await tx.evento.create({ data: { organizacaoId: org, conectorId: outro.id, contaId: null, idExterno: "f5", ocorridoEm: base, classeUid: 3001, atividade: "Update user", resultado: "SUCESSO", fonte: "ENTRA_AUDITORIA", alvo: c.login?.toLowerCase() ?? null, detalhes: { tipoAlvo: "User" } } });
-    });
+      const outro = { id: outroId };
+      await tx.evento.createMany({ data: [{ organizacaoId: org, conectorId: outro.id, contaId: null, idExterno: "f5", ocorridoEm: base, classeUid: 3001, atividade: "Update user", resultado: "SUCESSO", fonte: "ENTRA_AUDITORIA", alvo: c.login?.toLowerCase() ?? null, detalhes: { tipoAlvo: "User" } }] });
+    }));
   });
 
   it("filtra por IP (inet, IPv4 e IPv6), país, aplicativo e período", async () => {

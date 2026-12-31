@@ -10,6 +10,8 @@ param ipsPermitidos = map(split(readEnvironmentVariable('GW_IPS_PERMITIDOS'), ',
 
 param postgresAdminSenha = readEnvironmentVariable('GW_PG_ADMIN_SENHA')
 param senhaApp = readEnvironmentVariable('GW_PG_APP_SENHA')
+// Role própria do coletor no banco (issue #52). Obrigatória com GW_IMAGEM_COLETOR.
+param senhaColetor = readEnvironmentVariable('GW_PG_COLETOR_SENHA', '')
 param nextauthSecret = readEnvironmentVariable('GW_NEXTAUTH_SECRET')
 param totpChave = readEnvironmentVariable('GW_TOTP_CHAVE')
 param entraClientId = readEnvironmentVariable('GW_ENTRA_CLIENT_ID')

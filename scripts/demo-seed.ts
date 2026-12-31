@@ -2,7 +2,10 @@
  * Dados FICTÍCIOS de demonstração (Empresa Demo) para os prints do README.
  * Não é usado pelo produto. Exige um banco de laboratório vazio.
  *
- *   DATABASE_URL=... DATABASE_URL_MIGRATE=... npx tsx --conditions=react-server scripts/demo-seed.ts
+ *   DATABASE_URL=... DATABASE_URL_COLETOR=... DATABASE_URL_MIGRATE=... npx tsx --conditions=react-server scripts/demo-seed.ts
+ *
+ * Como em produção, o que a web faz (conectores, histórico da fila) usa a role da web e o que
+ * vem da coleta (contas, eventos, postura, heartbeat) usa a role do coletor (issue #52).
  */
 import "dotenv/config";
 import { Client } from "pg";
@@ -143,6 +146,18 @@ const contasDevOps: ContaColetada[] = [
   devops("aad.igor", "Igor Martins", "igor.martins", "Stakeholder", 150),
 ];
 
+/** Roda `fn` com a conexão do coletor: prisma.ts escolhe o cliente pela DATABASE_URL vigente. */
+async function comoColetor<T>(fn: () => Promise<T>): Promise<T> {
+  const web = process.env.DATABASE_URL;
+  if (!process.env.DATABASE_URL_COLETOR) throw new Error("Defina DATABASE_URL_COLETOR (role governorweb_coletor).");
+  process.env.DATABASE_URL = process.env.DATABASE_URL_COLETOR;
+  try {
+    return await fn();
+  } finally {
+    process.env.DATABASE_URL = web;
+  }
+}
+
 async function main() {
   const dona = new Client({ connectionString: process.env.DATABASE_URL_MIGRATE });
   await dona.connect();
@@ -158,100 +173,124 @@ async function main() {
             ($1, 'AZURE_DEVOPS', 'empresa-demo', 'demo-seed', 'demonstração')`,
     [org, dom],
   );
-  await dona.end();
 
   const ctx = { organizacaoId: org, operadorId: op };
-  await comOrganizacao(ctx, async (tx) => {
-    const ms = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant Empresa Demo", identificadorExterno: "11111111-2222-3333-4444-555555555555" } });
-    const gg = await tx.conector.create({ data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace Empresa Demo", identificadorExterno: dom, configuracao: { adminDelegado: `admin@${dom}` } } });
-    const dv = await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "Azure DevOps Empresa Demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: "11111111-2222-3333-4444-555555555555" } } });
-    const snapDv: Snapshot = {
-      contas: contasDevOps,
-      grupos: [
-        // O grupo "TI - Administradores" do Entra está dentro do PCA: Ana vira admin da coleção por ele (#43).
-        {
-          idExterno: "vssgp.pca", nome: "[empresa-demo]\\Project Collection Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.diego", "aad.gustavo"],
-          dados: { papelAdmin: { papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps" }, gruposEntra: [{ objectId: "grp-ti", nome: "TI - Administradores" }] },
-        },
-        { idExterno: "vssgp.padm", nome: "[Pagamentos]\\Project Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.eduardo"] },
-        { idExterno: "vssgp.contrib", nome: "[Pagamentos]\\Contributors", email: null, tipo: "SEGURANCA", membros: ["aad.ana", "aad.eduardo", "aad.igor"] },
-      ],
-      papeis: [
-        { contaIdExterno: "aad.diego", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-        { contaIdExterno: "aad.gustavo", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-        { contaIdExterno: "aad.eduardo", papelIdExterno: "devops:project-administrators:pagamentos", papelNome: "Project Administrators", escopo: "Projeto Pagamentos", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-      ],
-      licencas: [],
-      eventos: eventosDevOps(),
-      avisos: [],
-    };
+  const estadoConector: [string, Date][] = [];
+  const agendamentos: [string, number, Date][] = [];
+  // Web: cadastro dos conectores.
+  const [ms, gg, dv] = await comOrganizacao(ctx, async (tx) => [
+    await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant Empresa Demo", identificadorExterno: "11111111-2222-3333-4444-555555555555" } }),
+    await tx.conector.create({ data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace Empresa Demo", identificadorExterno: dom, configuracao: { adminDelegado: `admin@${dom}` } } }),
+    await tx.conector.create({ data: { organizacaoId: org, tipo: "AZURE_DEVOPS", nome: "Azure DevOps Empresa Demo", identificadorExterno: "empresa-demo", configuracao: { tenantId: "11111111-2222-3333-4444-555555555555" } } }),
+  ] as const);
+  const snapDv: Snapshot = {
+    contas: contasDevOps,
+    grupos: [
+      // O grupo "TI - Administradores" do Entra está dentro do PCA: Ana vira admin da coleção por ele (#43).
+      {
+        idExterno: "vssgp.pca", nome: "[empresa-demo]\\Project Collection Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.diego", "aad.gustavo"],
+        dados: { papelAdmin: { papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps" }, gruposEntra: [{ objectId: "grp-ti", nome: "TI - Administradores" }] },
+      },
+      { idExterno: "vssgp.padm", nome: "[Pagamentos]\\Project Administrators", email: null, tipo: "SEGURANCA", membros: ["aad.eduardo"] },
+      { idExterno: "vssgp.contrib", nome: "[Pagamentos]\\Contributors", email: null, tipo: "SEGURANCA", membros: ["aad.ana", "aad.eduardo", "aad.igor"] },
+    ],
+    papeis: [
+      { contaIdExterno: "aad.diego", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      { contaIdExterno: "aad.gustavo", papelIdExterno: "devops:project-collection-administrators", papelNome: "Project Collection Administrators", escopo: "Organização do Azure DevOps", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      { contaIdExterno: "aad.eduardo", papelIdExterno: "devops:project-administrators:pagamentos", papelNome: "Project Administrators", escopo: "Projeto Pagamentos", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+    ],
+    licencas: [],
+    eventos: eventosDevOps(),
+    avisos: [],
+  };
 
-    const snapMs: Snapshot = {
-      contas: pessoasMs.map((p) => conta(p, false)),
-      grupos: [
-        { idExterno: "grp-ti", nome: "TI - Administradores", email: null, tipo: "SEGURANCA", membros: ["ms-ana", "ms-bruno", "ms-gustavo"] },
-        { idExterno: "grp-todos", nome: "Todos os colaboradores", email: `todos@${dom}`, tipo: "MICROSOFT_365", membros: pessoasMs.filter((p) => !p.tipo).map((p) => p.id) },
-        { idExterno: "grp-fin", nome: "Financeiro", email: null, tipo: "SEGURANCA", membros: ["ms-carla"] },
-      ],
-      papeis: [
-        { contaIdExterno: "ms-ana", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-        { contaIdExterno: "ms-gustavo", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-        { contaIdExterno: "ms-bruno", papelIdExterno: USR, papelNome: "User Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-        { contaIdExterno: "ms-ana", papelIdExterno: SEC, papelNome: "Security Administrator", escopo: "/", atribuicao: "ELEGIVEL", privilegiado: true, terminaEm: dias(-180) },
-        { contaIdExterno: "ms-eduardo", papelIdExterno: "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", papelNome: "Application Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
-      ],
-      licencas: pessoasMs.filter((p) => !p.tipo).map((p) => ({ contaIdExterno: p.id, skuId: "sku-e3", skuNome: "Microsoft 365 E3" })),
-      eventos: eventosLogin(),
-      aplicativos: aplicativosMs,
-      dispositivos: dispositivosMs,
-      avisos: [],
-    };
-    const snapGg: Snapshot = {
-      contas: pessoasGoogle.map((p) => conta(p, true)),
-      grupos: [{ idExterno: "gg-todos", nome: "todos@empresa-demo.com.br", email: `todos@${dom}`, tipo: "GOOGLE", membros: pessoasGoogle.map((p) => p.id) }],
-      papeis: [{ contaIdExterno: "g-gustavo", papelIdExterno: "super-admin", papelNome: "Super Admin", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null }],
-      licencas: [],
-      eventos: [
-        { idExterno: "gl-1", ocorridoEm: horas(5), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-diego", atorLogin: `diego.rocha@${dom}`, alvo: null, ip: "203.0.113.90", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
-        { idExterno: "gl-2", ocorridoEm: horas(8), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-ana", atorLogin: `ana.souza@${dom}`, alvo: null, ip: "203.0.113.10", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
-      ],
-      dispositivos: dispositivosGoogle,
-      avisos: [],
-    };
+  const snapMs: Snapshot = {
+    contas: pessoasMs.map((p) => conta(p, false)),
+    grupos: [
+      { idExterno: "grp-ti", nome: "TI - Administradores", email: null, tipo: "SEGURANCA", membros: ["ms-ana", "ms-bruno", "ms-gustavo"] },
+      { idExterno: "grp-todos", nome: "Todos os colaboradores", email: `todos@${dom}`, tipo: "MICROSOFT_365", membros: pessoasMs.filter((p) => !p.tipo).map((p) => p.id) },
+      { idExterno: "grp-fin", nome: "Financeiro", email: null, tipo: "SEGURANCA", membros: ["ms-carla"] },
+    ],
+    papeis: [
+      { contaIdExterno: "ms-ana", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      { contaIdExterno: "ms-gustavo", papelIdExterno: GA, papelNome: "Global Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      { contaIdExterno: "ms-bruno", papelIdExterno: USR, papelNome: "User Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+      { contaIdExterno: "ms-ana", papelIdExterno: SEC, papelNome: "Security Administrator", escopo: "/", atribuicao: "ELEGIVEL", privilegiado: true, terminaEm: dias(-180) },
+      { contaIdExterno: "ms-eduardo", papelIdExterno: "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", papelNome: "Application Administrator", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null },
+    ],
+    licencas: pessoasMs.filter((p) => !p.tipo).map((p) => ({ contaIdExterno: p.id, skuId: "sku-e3", skuNome: "Microsoft 365 E3" })),
+    eventos: eventosLogin(),
+    aplicativos: aplicativosMs,
+    dispositivos: dispositivosMs,
+    avisos: [],
+  };
+  const snapGg: Snapshot = {
+    contas: pessoasGoogle.map((p) => conta(p, true)),
+    grupos: [{ idExterno: "gg-todos", nome: "todos@empresa-demo.com.br", email: `todos@${dom}`, tipo: "GOOGLE", membros: pessoasGoogle.map((p) => p.id) }],
+    papeis: [{ contaIdExterno: "g-gustavo", papelIdExterno: "super-admin", papelNome: "Super Admin", escopo: "/", atribuicao: "ATIVA", privilegiado: true, terminaEm: null }],
+    licencas: [],
+    eventos: [
+      { idExterno: "gl-1", ocorridoEm: horas(5), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-diego", atorLogin: `diego.rocha@${dom}`, alvo: null, ip: "203.0.113.90", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
+      { idExterno: "gl-2", ocorridoEm: horas(8), classeUid: 3002, atividade: "login_success", resultado: "SUCESSO", atorIdExterno: "g-ana", atorLogin: `ana.souza@${dom}`, alvo: null, ip: "203.0.113.10", pais: null, cidade: null, aplicativo: "Google Workspace", fonte: "GOOGLE_LOGIN", detalhes: {} },
+    ],
+    dispositivos: dispositivosGoogle,
+    avisos: [],
+  };
 
+  // Coletor: o que vem da coleta.
+  const postura = await comoColetor(() => comOrganizacao(ctx, async (tx) => {
     await persistirSnapshot(tx, org, ms.id, snapMs, agora);
     await persistirSnapshot(tx, org, gg.id, snapGg, agora);
     await persistirSnapshot(tx, org, dv.id, snapDv, agora);
     await unificarPessoas(tx, org);
     await derivarPapeisViaGruposEntra(tx, org, agora);
-    const postura = await recalcularPostura(tx, org, agora);
-    const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; origem?: string; resumo?: object; erro?: string }) =>
-      tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: extra.estado ?? "CONCLUIDA", modo: extra.modo ?? "COMPLETA", origem: extra.origem ?? "MANUAL", criadaEm, iniciadaEm: criadaEm, concluidaEm: criadaEm, resumo: extra.resumo ?? {}, erro: extra.erro ?? null } });
-
-    // Microsoft: histórico com uma falha antiga, um teste de acesso e a coleta de 1 hora atrás (em dia).
-    const nMs = snapMs.contas.length;
-    await coleta(ms.id, horas(74), { resumo: { contas: nMs, eventosNovos: snapMs.eventos.length - 5, constatacoesAbertas: postura.abertas, duracaoSegundos: 21 } });
-    await coleta(ms.id, horas(50), { estado: "FALHOU", erro: "Graph: sem permissão para ler usuários (403). Confira o consentimento do administrador do tenant." });
-    await coleta(ms.id, horas(49), { modo: "TESTE", resumo: { teste: true, verificado: "token obtido e leitura de usuários permitida no tenant", duracaoSegundos: 2 } });
-    await coleta(ms.id, horas(26), { resumo: { contas: nMs, eventosNovos: 2, constatacoesAbertas: postura.abertas, duracaoSegundos: 19 } });
-    // Coletas automáticas a cada 6 horas desde ontem (agendamento salvo pela Ana).
-    await coleta(ms.id, horas(13), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 4, constatacoesAbertas: postura.abertas, duracaoSegundos: 14 } });
-    await coleta(ms.id, horas(7), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 1, constatacoesAbertas: postura.abertas, duracaoSegundos: 11 } });
-    await coleta(ms.id, horas(1), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 3, constatacoesAbertas: postura.abertas, duracaoSegundos: 12, avisos: "roles elegíveis (PIM): sem permissão ou licença no tenant" } });
-    await tx.conector.update({ where: { id: ms.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(1), agendamentoHoras: 6, agendadoPor: op, agendadoEm: horas(30) } });
-
-    // Google: última coleta há 30 horas, para mostrar o alerta de lacuna ("Atenção").
-    await coleta(gg.id, horas(54), { resumo: { contas: snapGg.contas.length, eventosNovos: snapGg.eventos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 9 } });
-    await coleta(gg.id, horas(30), { resumo: { contas: snapGg.contas.length, eventosNovos: 0, constatacoesAbertas: postura.abertas, duracaoSegundos: 7 } });
-    await tx.conector.update({ where: { id: gg.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(30) } });
-
-    // Azure DevOps: coleta de 2 horas atrás.
-    await coleta(dv.id, horas(2), { resumo: { contas: snapDv.contas.length, grupos: snapDv.grupos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 6 } });
-    await tx.conector.update({ where: { id: dv.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(2), agendamentoHoras: 24, agendadoPor: op, agendadoEm: horas(48) } });
-
+    const p = await recalcularPostura(tx, org, agora);
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.2.0-alpha.2')`;
-  }, { timeoutMs: 120_000 });
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.2.0-alpha.9')`;
+    return p;
+  }, { timeoutMs: 120_000 }));
+
+  // Histórico da fila: na vida real nasce da web (pedido) e do coletor (encerramento); aqui entra
+  // pronto pela role dona, só na demonstração.
+  const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; origem?: string; resumo?: object; erro?: string }) =>
+    dona.query(
+      `INSERT INTO coleta (organizacao_id, conector_id, solicitada_por, estado, modo, origem, criada_em, iniciada_em, concluida_em, resumo, erro)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $7, $8::jsonb, $9)`,
+      [org, c, op, extra.estado ?? "CONCLUIDA", extra.modo ?? "COMPLETA", extra.origem ?? "MANUAL", criadaEm, JSON.stringify(extra.resumo ?? {}), extra.erro ?? null],
+    );
+
+  // Microsoft: histórico com uma falha antiga, um teste de acesso e a coleta de 1 hora atrás (em dia).
+  const nMs = snapMs.contas.length;
+  await coleta(ms.id, horas(74), { resumo: { contas: nMs, eventosNovos: snapMs.eventos.length - 5, constatacoesAbertas: postura.abertas, duracaoSegundos: 21 } });
+  await coleta(ms.id, horas(50), { estado: "FALHOU", erro: "Graph: sem permissão para ler usuários (403). Confira o consentimento do administrador do tenant." });
+  await coleta(ms.id, horas(49), { modo: "TESTE", resumo: { teste: true, verificado: "token obtido e leitura de usuários permitida no tenant", duracaoSegundos: 2 } });
+  await coleta(ms.id, horas(26), { resumo: { contas: nMs, eventosNovos: 2, constatacoesAbertas: postura.abertas, duracaoSegundos: 19 } });
+  // Coletas automáticas a cada 6 horas desde ontem (agendamento salvo pela Ana).
+  await coleta(ms.id, horas(13), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 4, constatacoesAbertas: postura.abertas, duracaoSegundos: 14 } });
+  await coleta(ms.id, horas(7), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 1, constatacoesAbertas: postura.abertas, duracaoSegundos: 11 } });
+  await coleta(ms.id, horas(1), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 3, constatacoesAbertas: postura.abertas, duracaoSegundos: 12, avisos: "roles elegíveis (PIM): sem permissão ou licença no tenant" } });
+  estadoConector.push([ms.id, horas(1)]);
+  agendamentos.push([ms.id, 6, horas(30)]);
+
+  // Google: última coleta há 30 horas, para mostrar o alerta de lacuna ("Atenção").
+  await coleta(gg.id, horas(54), { resumo: { contas: snapGg.contas.length, eventosNovos: snapGg.eventos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 9 } });
+  await coleta(gg.id, horas(30), { resumo: { contas: snapGg.contas.length, eventosNovos: 0, constatacoesAbertas: postura.abertas, duracaoSegundos: 7 } });
+  estadoConector.push([gg.id, horas(30)]);
+
+  // Azure DevOps: coleta de 2 horas atrás.
+  await coleta(dv.id, horas(2), { resumo: { contas: snapDv.contas.length, grupos: snapDv.grupos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 6 } });
+  estadoConector.push([dv.id, horas(2)]);
+  agendamentos.push([dv.id, 24, horas(48)]);
+  await dona.end();
+
+  // Web: agendamento salvo pela Ana.
+  await comOrganizacao(ctx, async (tx) => {
+    for (const [id, h, em] of agendamentos) await tx.conector.update({ where: { id }, data: { agendamentoHoras: h, agendadoPor: op, agendadoEm: em } });
+  });
+  // Coletor: estado e última coleta de cada conector.
+  await comoColetor(() => comOrganizacao(ctx, async (tx) => {
+    for (const [id, em] of estadoConector) await tx.conector.update({ where: { id }, data: { estado: "ATIVO", ultimaColetaEm: em } });
+  }));
   console.log(JSON.stringify({ org, op }));
 }
 

@@ -6,7 +6,41 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
-## [0.2.0-alpha.8] - 2027-01-02 — ponte com o GRCWeb (antecipação da Fase 2)
+## [0.2.0-alpha.9] - 2026-12-31 — role própria do coletor e testemunha da âncora
+
+### Adicionado
+- **Role própria do coletor no banco** (`governorweb_coletor`, issue #52, ameaça T43). A web (`governorweb_app`) continua lendo os dados coletados, mas não grava mais pessoas, contas, grupos, papéis, licenças, aplicativos, credenciais, devices, eventos nem constatações; só fixa o vínculo conta → pessoa (grant por coluna), enfileira coletas sem poder encerrá-las e não executa as funções do coletor (fila, agendamento, retenção, heartbeat, partição de eventos, logins legados, cabeças e registro da âncora). O coletor ganha só o que usa: não lê operador, MFA, sessões, eventos de segurança, tokens nem a tabela de âncoras, não altera membros, autorizações, retenção nem a trilha, e no conector só atualiza o estado da última coleta.
+- O coletor confere a role na partida e recusa subir com outra (mensagem no log com o motivo).
+- **Testemunha da âncora na web**: o cartão *Integridade da trilha de auditoria* ganhou uma conferência que não passa pelo coletor. A web lista as âncoras da organização direto do Blob, com a própria identidade e só leitura, recalcula a cadeia em Node a partir dos registros brutos e mostra se confere, com o motivo quando não confere. Cache de 10 minutos por organização.
+- Bicep: segredo `database-url-coletor` (role do coletor) lido só pela identidade do coletor; `GW_PG_COLETOR_SENHA` obrigatória com coletor e diferente da senha da web; a web ganha *Storage Blob Data Reader* só no container da âncora e recebe `GW_ANCORA_BLOB_URL` e o client ID da própria identidade. Guia de atualização a partir da alpha.8 em `docs/implantacao-azure.md`.
+
+### Segurança
+- `infra/db/00-roles.sql` cria a role do coletor com os mesmos atributos da web (sem superusuário, sem BYPASSRLS, sem herança); sem senha, a role fica sem login (variante Web App, sem coletor). A migração falha antes de mudar qualquer coisa se a role não existir.
+- `implantar.sh` remove a leitura antiga que o coletor tinha da `database-url` da web.
+- `verificar-infra.mjs`: regra 9 (cada processo só alcança e referencia a própria conexão de banco, e cada segredo monta a role certa) e regra 8 revista (no armazenamento, só o Contributor do coletor e o Reader da web, ambos no container; a web recebe só a URL, nunca a configuração de gravação nem a identidade do coletor). O verificador agora expande variáveis de `for` do Bicep.
+- Testes de banco da matriz de privilégios nas duas direções, no catálogo e com tentativas reais (`papeis.db.test.ts`), e os testes do coletor passaram a rodar com a role dele (`DATABASE_URL_COLETOR`).
+- Residual (1) da exceção E1 encerrado.
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - o CI não criava a role do coletor nem passava a conexão dele aos testes de banco (o workflow foi atualizado na mesma versão);
+  - a web ainda conseguia gravar coleta "concluída" forjada e mexer no estado e na última coleta do conector (adiantar a última coleta abriria uma lacuna silenciosa na timeline): agora a web só enfileira, com as colunas do pedido, em nome próprio e como `MANUAL` (policy restritiva), e no conector só cadastra e agenda (grant por coluna); os padrões de estado e datas passaram do Prisma para o banco;
+  - cada role inseria qualquer ação na trilha em nome de qualquer operador: agora há uma policy de inserção por role, o coletor só registra coleta e teste de conector, a web não registra essas ações, e as duas só em nome do operador do contexto;
+  - a testemunha acusaria "não confere" no primeiro deploy, com o Blob ainda desligado: a web só recebe a URL junto com `GW_ANCORA_BLOB_ATIVA` (e o verificador confere);
+  - a testemunha rodava dentro da renderização, sem prazo nem limite: agora tem prazo total de 8 s (o trabalho para no lote seguinte), teto de 50 mil blobs (acima disso é volume anormal) e de 500 mil registros (acima disso fica para o comando), uma conferência por organização de cada vez, e o cartão é renderizado à parte (`Suspense`), sem segurar a tela;
+  - o verificador de infraestrutura aceitava nome de segredo montado por expressão (`concat`): agora exige o escopo exato da lista de cada processo; o `implantar.sh` confere também os acessos do coletor no fim e só remove o acesso antigo dele depois que a revisão nova subiu;
+  - um deploy sem a senha do coletor tirava o login de um coletor existente: sem a variável, a role fica como está (senha vazia explícita desliga);
+  - privilégios a menos no coletor: sem leitura de `organizacao` e da timeline (`evento`), e sem poder desfazer o vínculo manual conta → pessoa (`pessoa_fixada`);
+  - `npm run auditoria:verificar` confere a role do coletor na partida (o comentário dizia que a role da web bastava).
+- **Segunda revisão independente**, sobre as correções, também com os achados corrigidos:
+  - a trilha usava lista de bloqueio para a web, e `'COLETA_CONCLUIDA '` (com espaço) ou em minúsculas passava, assim como autorização de tenant: agora cada role tem lista de permissão, a ação tem formato conferido no banco (`^[A-Z][A-Z_]*$`) e um teste confere o dono de cada ação de `ACOES_AUDITORIA`;
+  - o verificador de infraestrutura conferia o formato do escopo, mas não cada item das listas de segredos: agora cada item precisa ser literal e do processo certo;
+  - o coletor ainda conseguia trocar a pessoa de uma conta com vínculo fixado ou criar conta já fixada: trigger no banco recusa, e a unificação só grava contas não fixadas;
+  - o banco passou a exigir ADMIN também para enfileirar coleta manual (a rota já exigia);
+  - a URL da testemunha precisa estar exatamente dentro da condição `ancoraBlobAtiva` no template.
+- **Terceira passada**, sobre as correções da segunda:
+  - a lista de segredos ainda podia crescer por `union` com parâmetro de valor padrão: o verificador agora confere a lista pela estrutura (só `concat`, `if`, `createArray` e a condição; a lista da web tem de ser array literal), a conexão de cada segredo precisa começar pela role do processo, o nome do segredo precisa ser literal, e a guarda da testemunha olha o env expandido; 53 mutações no teste do verificador (20 novas nesta versão);
+  - login, MFA e sessão saíram da lista de ações da trilha (vão para `evento_seguranca`), junto com `CONECTOR_ATUALIZADO`, que ninguém gravava.
+
+## [0.2.0-alpha.8] - 2026-12-31 — ponte com o GRCWeb (antecipação da Fase 2)
 
 ### Adicionado
 - **Catálogo versionado de métricas** `gw-metricas-v1` (M9): 14 métricas de identidade, aplicativos, devices, postura e operação, cada uma com unidade, direção, limiar sugerido e referências a ISO/IEC 27001:2022, PCI DSS v4.0.1, CIS Controls v8.1 e LGPD. As que vêm de constatação usam a mesma regra da tela de postura.
@@ -27,7 +61,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - segunda passada: trocar o operador da linha de membro também revoga (com registro na trilha), o disjuntor global não conta pedidos malformados e lembra tokens válidos por 48 horas (ruído de scanner não derruba a integração), percentuais calculados em inteiros (sem erro de ponto flutuante) e contas do Azure DevOps fora dos "MFA desconhecido";
   - lock na criação de token, revogação simultânea responde 404, `Bearer` sem diferenciar maiúsculas, `error="invalid_token"`, teste que exige token em toda rota de `/api/v1` e comentário do contexto por token corrigido (a garantia de "só agregados" é do código, não de policy).
 
-## [0.2.0-alpha.7] - 2027-01-02 — âncora externa da trilha de auditoria
+## [0.2.0-alpha.7] - 2026-12-31 — âncora externa da trilha de auditoria
 
 ### Adicionado
 - **Âncora externa da cadeia de auditoria** (mitiga a exceção E1). A cada hora, o coletor exporta para fora do banco a cabeça da cadeia (sequência e hash, nunca o conteúdo) de cada organização:
