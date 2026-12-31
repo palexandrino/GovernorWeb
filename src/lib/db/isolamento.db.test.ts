@@ -50,6 +50,8 @@ let conectorA: string;
 let conectorB: string;
 let pessoaB: string;
 
+let identificadorA: string;
+
 beforeAll(async () => {
   // Bootstrap como a role dona: duas organizações e um operador membro só da A.
   const sufixo = randomUUID().slice(0, 8);
@@ -71,11 +73,17 @@ beforeAll(async () => {
   ).rows[0].id;
   await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'LEITOR')", [orgA, leitorA]);
 
+  // Autorização do operador da plataforma (T38): só a role dona escreve.
+  identificadorA = `tenant-a-${sufixo}`;
+  await dona.query(
+    "INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por) VALUES ($1, 'MICROSOFT', $2, 'testes'), ($3, 'GOOGLE', $4, 'testes')",
+    [orgA, `tenant-a-${sufixo}`, orgB, `cust-b-${sufixo}`],
+  );
   conectorA = await comContexto({ org: orgA }, async (c) =>
     (await c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'MICROSOFT', 'Lab A', $2) RETURNING id", [orgA, `tenant-a-${sufixo}`])).rows[0].id,
   );
   conectorB = await comContexto({ org: orgB }, async (c) =>
-    (await c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'GOOGLE', 'Lab B', $2) RETURNING id", [orgB, `cust-b-${sufixo}`])).rows[0].id,
+    (await c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo, configuracao) VALUES ($1, 'GOOGLE', 'Lab B', $2, $3) RETURNING id", [orgB, `cust-b-${sufixo}`, { adminDelegado: `admin@cust-b-${sufixo}` }])).rows[0].id,
   );
   pessoaB = await comContexto({ org: orgB }, async (c) =>
     (await c.query("INSERT INTO pessoa (organizacao_id, nome_exibicao) VALUES ($1, 'Pessoa B') RETURNING id", [orgB])).rows[0].id,
@@ -102,7 +110,7 @@ describe("RLS: sem contexto, nada aparece", () => {
       comContexto({}, (c) =>
         c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'MICROSOFT', 'x', 'y')", [orgA]),
       ),
-    ).rejects.toThrow(/row-level security/);
+    ).rejects.toThrow(/row-level security|não autorizado/);
   });
 
   it("recusa contexto que não é UUID", async () => {
@@ -134,7 +142,7 @@ describe("RLS: uma organização não alcança a outra", () => {
   it("A não move um registro próprio para B", async () => {
     await expect(
       comContexto({ org: orgA }, (c) => c.query("UPDATE conector SET organizacao_id = $1 WHERE id = $2", [orgB, conectorA])),
-    ).rejects.toThrow(/row-level security|violates/);
+    ).rejects.toThrow(/row-level security|violates|não autorizado/);
   });
 
   it("conta de A não pode apontar para conector de B", async () => {
@@ -164,6 +172,61 @@ describe("privilégios da role da aplicação", () => {
     await expect(
       comContexto({ operador: operadorA }, (c) => c.query("UPDATE operador SET email = 'x@y.test' WHERE id = $1", [operadorA])),
     ).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("autorização de identificador externo (T38)", () => {
+  it("a role da aplicação lê só as autorizações da própria organização e não escreve nenhuma", async () => {
+    await comContexto({ org: orgA, operador: operadorA }, async (c) => {
+      const linhas = (await c.query("SELECT organizacao_id FROM identificador_autorizado")).rows as { organizacao_id: string }[];
+      expect(linhas.length).toBeGreaterThan(0);
+      expect(linhas.every((l) => l.organizacao_id === orgA)).toBe(true);
+    });
+    for (const sql of [
+      "INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por) VALUES ($1, 'MICROSOFT', 'tomado', 'x')",
+      "UPDATE identificador_autorizado SET organizacao_id = $1",
+      "DELETE FROM identificador_autorizado WHERE organizacao_id = $1",
+    ]) {
+      await expect(comContexto({ org: orgA, operador: operadorA }, (c) => c.query(sql, [orgA]))).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it("outra organização não cadastra o identificador autorizado para a primeira, nem mudando o caso", async () => {
+    const id = identificadorA;
+    for (const valor of [id, String(id).toUpperCase()]) {
+      await expect(
+        comContexto({ org: orgB }, (c) => c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'MICROSOFT', 'x', $2)", [orgB, valor])),
+      ).rejects.toThrow(/não autorizado/);
+    }
+    // Nem levando um conector existente para o identificador da outra.
+    await expect(comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET tipo = 'MICROSOFT', identificador_externo = $1 WHERE id = $2", [id, conectorB]))).rejects.toThrow(/não autorizado/);
+  });
+
+  it("a configuração que decide o ambiente lido também é conferida (Google e Azure DevOps)", async () => {
+    // Google: o administrador delegado (sub do token) não sai do domínio autorizado.
+    await expect(
+      comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET configuracao = $1 WHERE id = $2", [{ adminDelegado: "admin@outro-cliente.test" }, conectorB])),
+    ).rejects.toThrow(/fora do domínio autorizado/);
+    await expect(comContexto({ org: orgB }, (c) => c.query("UPDATE conector SET configuracao = '{}' WHERE id = $1", [conectorB]))).rejects.toThrow(/fora do domínio autorizado/);
+    // Azure DevOps: o tenant do token precisa estar autorizado como MICROSOFT para a organização.
+    const orgDevOps = `devops-b-${randomUUID().slice(0, 8)}`;
+    await dona.query("INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por) VALUES ($1, 'AZURE_DEVOPS', $2, 'testes')", [orgB, orgDevOps]);
+    for (const tenantId of [identificadorA, randomUUID(), "nao-guid"]) {
+      await expect(
+        comContexto({ org: orgB }, (c) =>
+          c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo, configuracao) VALUES ($1, 'AZURE_DEVOPS', 'x', $2, $3)", [orgB, orgDevOps, { tenantId }]),
+        ),
+      ).rejects.toThrow(/não autorizado/);
+    }
+  });
+
+  it("unicidade global sem diferenciar maiúsculas; o trigger vale até para a role dona", async () => {
+    const id = identificadorA;
+    await expect(
+      comContexto({ org: orgA }, (c) => c.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'MICROSOFT', 'dup', $2)", [orgA, id.toUpperCase()])),
+    ).rejects.toThrow(/conector_identificador_global/);
+    // E o trigger vale para a dona também: sem autorização, nada entra.
+    await expect(dona.query("INSERT INTO conector (organizacao_id, tipo, nome, identificador_externo) VALUES ($1, 'GOOGLE', 'x', 'sem-autorizacao.test')", [orgA])).rejects.toThrow(/não autorizado/);
   });
 });
 

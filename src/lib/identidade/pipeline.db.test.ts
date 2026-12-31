@@ -4,6 +4,7 @@
  * Google, postura, timeline com acesso restrito, isolamento, fila e retenção.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { autorizarIdentificador } from "@/test/autorizacao";
 import { Pool } from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 
@@ -63,10 +64,14 @@ beforeAll(async () => {
   adminB = await operador("Admin B");
   await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN'), ($1, $3, 'LEITOR'), ($4, $5, 'ADMIN')", [org, admin, leitor, orgB, adminB]);
 
+  // Identificadores fixos (TENANT, "empresa-demo") exigem banco recriado a cada execução (o CI recria).
+  await autorizarIdentificador(dona, org, "MICROSOFT", TENANT);
+  await autorizarIdentificador(dona, org, "GOOGLE", `empresa-demo-${sufixo}.com.br`);
+  await autorizarIdentificador(dona, org, "AZURE_DEVOPS", "empresa-demo");
   [conectorMs, conectorGoogle] = await comOrganizacao(ctxAdmin(), async (tx) => {
     const ms = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Tenant demo", identificadorExterno: TENANT } });
     const gg = await tx.conector.create({
-      data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace demo", identificadorExterno: `empresa-demo-${sufixo}.com.br`, configuracao: { adminDelegado: "admin@empresa-demo.com.br" } },
+      data: { organizacaoId: org, tipo: "GOOGLE", nome: "Workspace demo", identificadorExterno: `empresa-demo-${sufixo}.com.br`, configuracao: { adminDelegado: `admin@empresa-demo-${sufixo}.com.br` } },
     });
     return [ms.id, gg.id];
   });
@@ -318,8 +323,10 @@ describe("correções da revisão de segurança", () => {
   });
 
   it("remoção de conector apaga os eventos dele; LEITOR e outra organização não conseguem", async () => {
+    const tenantTemp = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantTemp);
     const temp = await comOrganizacao(ctxAdmin(), async (tx) => {
-      const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Temporário", identificadorExterno: randomUUID() } });
+      const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Temporário", identificadorExterno: tenantTemp } });
       return c.id;
     });
     await eventoAntigo(temp, "do-temporario");
@@ -401,6 +408,24 @@ describe("v0.1.1: teste de acesso e heartbeat", () => {
     expect(depois.conector.estado).toBe(antes.estado);
     expect(depois.coleta).toMatchObject({ estado: "CONCLUIDA", resumo: { teste: true } });
     expect(depois.auditoria).toBe(1);
+  });
+
+  it("T38: revogar a autorização interrompe coleta e teste; os dados já coletados ficam", async () => {
+    const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    const conectorId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Revogado", identificadorExterno: tenantId } })).id);
+    await dona.query("DELETE FROM identificador_autorizado WHERE tipo = 'MICROSOFT' AND identificador = $1", [tenantId]);
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasMicrosoft);
+    for (const modo of ["COMPLETA", "TESTE"] as const) {
+      const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId, solicitadaPor: admin, modo } })).id);
+      const pega = await pegar(coletaId);
+      expect(await executarColeta(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("FALHOU");
+      const { erro } = await comOrganizacao(ctxAdmin(), (tx) => tx.coleta.findUniqueOrThrow({ where: { id: coletaId }, select: { erro: true } }));
+      expect(erro).toMatch(/autorização/);
+    }
+    // Nenhuma chamada à fonte: a recusa acontece antes de pedir token ou ler dados.
+    expect(chamadas.length).toBe(0);
+    expect(await comOrganizacao(ctxAdmin(), (tx) => tx.conector.count({ where: { id: conectorId } }))).toBe(1);
   });
 
   it("modo TESTE com permissão negada falha com mensagem segura, sem mexer no conector, e audita o teste", async () => {

@@ -217,6 +217,7 @@ O GovernorWeb concentra o mapa de acessos e a atividade de organizações inteir
 | **Autenticação** | OIDC com Entra ID (sem convidados B2B) ou Google (domínio restrito); TOTP obrigatório, com segredo cifrado, bloqueio de replay e limites de tentativa |
 | **Sessão** | JWT cifrado (JWE) em cookie `__Secure-`; inatividade de 2 h e limite absoluto de 12 h; revogação de todas as sessões no logout; papel e vínculo revalidados no banco |
 | **Isolamento** | Row-Level Security com FORCE; a aplicação usa uma role que não é dona das tabelas e não tem BYPASSRLS; contexto de organização por transação; testes negativos de vazamento |
+| **Multi-cliente** | Cada tenant, domínio ou organização do DevOps só entra depois de autorizado pelo operador da plataforma para uma organização (`npm run autorizar`, fora do painel); trigger no banco recusa o resto, identificador único na instância, recusa genérica e auditada; revogar interrompe as coletas |
 | **Integridade** | Trilha de auditoria append-only com hash SHA-256 encadeado calculado pelo banco e verificação da cadeia; funções `SECURITY DEFINER` com `search_path` fixo |
 | **Dados** | AES-256-GCM com id de chave e AAD; logger com redação de campos sensíveis; privilégio concedido por id estável, nunca por e-mail |
 | **Navegador** | CSP com nonce e `strict-dynamic`, `frame-ancestors 'none'`, HSTS e demais cabeçalhos de segurança |
@@ -323,6 +324,7 @@ Os modelos comentados estão em [.env.example](.env.example) (web) e [coletor.en
 npm run lint && npm run typecheck
 npm test                             # unitários (allowlist, escrita bloqueada, conectores, token, unificação, postura)
 npm run test:db                      # RLS, auditoria, coleta de ponta a ponta, timeline e fila contra PostgreSQL real
+npm run autorizar -- --listar        # operador da plataforma: autorizações de tenant, domínio e organização do DevOps
 ```
 
 ## ☁ Implantação no Azure
@@ -370,6 +372,7 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 ### 🖥 Fase 1b — Mais fontes (v0.2)
 - [x] **Coletor no Azure** (v0.2.0-alpha.2): Container App sem ingress, identidade própria e acesso ao Key Vault por segredo, conferido no CI.
 - [x] **Google sem chave** (v0.2.0-alpha.3): federação de identidade de carga de trabalho com a identidade gerenciada do coletor e `signJwt` validado na allowlist.
+- [x] **Vários clientes na mesma instância** (v0.2.0-alpha.4): autorização de cada tenant, domínio e organização do DevOps pelo operador da plataforma, imposta no banco (T38).
 - [ ] **Coleta agendada** por conector (o teste de acesso já existe desde a v0.1.1).
 - [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).

@@ -127,6 +127,31 @@ O Bicep passa esses valores e o client ID da identidade do coletor como variáve
 
 ## 3. Criar os conectores no painel
 
+### 3.1 Autorizar o identificador (operador da plataforma)
+
+Antes do cadastro, quem opera a instância autoriza cada tenant, domínio ou organização do DevOps para a organização que vai monitorá-lo. Sem isso o painel recusa o conector (e a coleta para, se a autorização for revogada depois). É o controle contra uma organização cadastrar o ambiente de outra na mesma instância (T38 em [threat-model.md](threat-model.md)).
+
+O script usa a conexão da role dona do banco (`DATABASE_URL_MIGRATE`) e fica fora do painel de propósito. Cada autorização e revogação entra na auditoria da organização.
+
+```bash
+npm run autorizar -- --listar
+npm run autorizar -- --organizacao <id-da-organização> --tipo MICROSOFT --identificador <tenant-id> --por "Seu nome" --motivo "lab"
+npm run autorizar -- --organizacao <id-da-organização> --tipo GOOGLE --identificador lab.exemplo.com.br --por "Seu nome"
+npm run autorizar -- --organizacao <id-da-organização> --tipo AZURE_DEVOPS --identificador minha-org --por "Seu nome"
+npm run autorizar -- --revogar --tipo MICROSOFT --identificador <tenant-id> --por "Seu nome"
+```
+
+Regras:
+
+- Use exatamente o formato do cadastro: **GUID** do tenant (não o domínio `.onmicrosoft.com`), **domínio primário** do Workspace (sem ponto final) e só o **nome** da organização do DevOps. O script recusa formatos errados.
+- O **Azure DevOps** pede token no tenant do Entra ligado à organização, então esse tenant também precisa estar autorizado como `MICROSOFT` para a mesma organização (mesmo sem conector Microsoft).
+- No Google, autorize só o **domínio primário** e confirme no Admin Console que ele é do cliente certo: a leitura cobre o cliente Workspace inteiro, com todos os domínios.
+- Um identificador só pode estar autorizado para uma organização. **Para transferir:** o ADMIN da organização anterior remove o conector no painel, o operador revoga e autoriza para a nova.
+
+**Atualizando de uma versão anterior à v0.2.0-alpha.4:** a migração autoriza os conectores que já existiam (motivo "revisar") e lista essas autorizações no log. Confira com `npm run autorizar -- --listar` se cada identificador é mesmo da organização que o cadastrou e revogue o que não for. Se o mesmo identificador estiver em duas organizações, a migração para e mostra quais: remova os conectores indevidos e rode de novo.
+
+### 3.2 Cadastrar
+
 Entre como **Admin** e vá em **Conectores > Novo conector**.
 
 | Fonte | Campos | Depois de criar |

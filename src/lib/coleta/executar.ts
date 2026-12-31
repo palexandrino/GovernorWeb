@@ -147,6 +147,39 @@ async function encerrar(tx: Tx, coleta: Coleta, data: { estado: "CONCLUIDA" | "F
   if (r.count === 0) throw new ErroColetaReassumida();
 }
 
+type ConectorAutorizavel = { tipo: string; identificadorExterno: string; configuracao: unknown };
+
+/** Identificadores que precisam estar autorizados (o mesmo que o trigger `conector_exige_autorizacao` exige). */
+function identificadoresExigidos(c: ConectorAutorizavel): { tipo: string; identificador: string }[] {
+  const id = c.identificadorExterno.toLowerCase();
+  const config = (c.configuracao ?? {}) as Record<string, unknown>;
+  if (c.tipo === "GOOGLE") {
+    const admin = typeof config.adminDelegado === "string" ? config.adminDelegado.toLowerCase() : "";
+    if (admin.split("@")[1] !== id) throw new ErroCredencial("administrador delegado fora do domínio autorizado");
+  }
+  const lista = [{ tipo: c.tipo, identificador: id }];
+  if (c.tipo === "AZURE_DEVOPS") {
+    const tenant = typeof config.tenantId === "string" ? config.tenantId.toLowerCase() : "";
+    lista.push({ tipo: "MICROSOFT", identificador: tenant });
+  }
+  return lista;
+}
+
+/**
+ * Autorização do operador da plataforma (T38, #42). Revogar interrompe as coletas e os testes de
+ * acesso; o conector e os dados já coletados ficam como estão. Na gravação, o advisory lock é o
+ * mesmo que `npm run autorizar -- --revogar` toma: a revogação não cai entre a checagem e o commit.
+ */
+async function exigirAutorizacaoTx(tx: Tx, organizacaoId: string, conector: ConectorAutorizavel, travar = false) {
+  for (const { tipo, identificador } of identificadoresExigidos(conector)) {
+    if (travar) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`autorizacao:${tipo}:${identificador}`}, 0))`;
+    const n = await tx.identificadorAutorizado.count({ where: { organizacaoId, tipo, identificador } });
+    if (n === 0) throw new ErroCredencial("identificador sem autorização do operador da plataforma (npm run autorizar)");
+  }
+}
+const exigirAutorizacao = (ctx: Parameters<typeof comOrganizacao>[0], conector: ConectorAutorizavel) =>
+  comOrganizacao(ctx, (tx) => exigirAutorizacaoTx(tx, ctx.organizacaoId, conector));
+
 export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao): Promise<"CONCLUIDA" | "FALHOU"> {
   const ctx = { organizacaoId: coleta.organizacaoId, operadorId: coleta.operadorId };
   const inicio = Date.now();
@@ -160,6 +193,7 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
       modo: (await tx.coleta.findUniqueOrThrow({ where: { id: coleta.coletaId }, select: { modo: true } })).modo,
     }));
     const conector = lido.conector;
+    await exigirAutorizacao(ctx, conector);
     modo = lido.modo;
 
     if (modo === "TESTE") {
@@ -191,6 +225,8 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
         // Uma gravação por conector por vez, mesmo com dois processos na mesma coleta.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${coleta.conectorId}, 0))`;
         await garantirVigente(tx, coleta);
+        // De novo na gravação: a autorização pode ter sido revogada durante a leitura da fonte.
+        await exigirAutorizacaoTx(tx, coleta.organizacaoId, conector, true);
         const agora = deps.agora();
         const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora);
         const { conflitos, ...unificacao } = await unificarPessoas(tx, coleta.organizacaoId);

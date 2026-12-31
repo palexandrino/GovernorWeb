@@ -136,6 +136,14 @@ async function main() {
   const op = (await dona.query("SELECT operador_registrar_login('ENTRA', 'demo-ana', 'ana.souza@empresa-demo.com.br', 'Ana Souza') AS id")).rows[0].id as string;
   const leitor = (await dona.query("SELECT operador_registrar_login('ENTRA', 'demo-igor', 'auditoria@empresa-demo.com.br', 'Auditoria Interna') AS id")).rows[0].id as string;
   await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN'), ($1, $3, 'LEITOR')", [org, op, leitor]);
+  // O que `npm run autorizar` faria em produção (T38): sem isso o banco recusa os conectores.
+  await dona.query(
+    `INSERT INTO identificador_autorizado (organizacao_id, tipo, identificador, autorizado_por, motivo)
+     VALUES ($1, 'MICROSOFT', '11111111-2222-3333-4444-555555555555', 'demo-seed', 'demonstração'),
+            ($1, 'GOOGLE', lower($2), 'demo-seed', 'demonstração'),
+            ($1, 'AZURE_DEVOPS', 'empresa-demo', 'demo-seed', 'demonstração')`,
+    [org, dom],
+  );
   await dona.end();
 
   const ctx = { organizacaoId: org, operadorId: op };
