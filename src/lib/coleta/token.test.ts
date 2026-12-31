@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { constants, createVerify, generateKeyPairSync } from "node:crypto";
 import { ESCOPO_DEVOPS, obterTokenGraph } from "./microsoft/token";
 import { obterTokenGoogle, ESCOPOS_GOOGLE } from "./google/token";
@@ -56,12 +56,117 @@ describe("token por certificado (Microsoft)", () => {
 describe("token por service account (Google)", () => {
   it("assina JWT RS256 com impersonação do admin e só escopos de leitura", async () => {
     const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
-    await obterTokenGoogle("admin@empresa-demo.com.br", { emailServiceAccount: "gw@projeto.iam.gserviceaccount.com", chavePrivada: privateKey }, criarFetchSomenteLeitura(fetchFalso));
+    await obterTokenGoogle("admin@empresa-demo.com.br", { modo: "chave", emailServiceAccount: "gw@projeto.iam.gserviceaccount.com", chavePrivada: privateKey }, criarFetchSomenteLeitura(fetchFalso));
     const jwt = decodificar(new URLSearchParams(chamadas[0]?.corpo).get("assertion") ?? "");
     expect(jwt.cabecalho.alg).toBe("RS256");
     expect(jwt.corpo).toMatchObject({ sub: "admin@empresa-demo.com.br", iss: "gw@projeto.iam.gserviceaccount.com" });
     const escopos = String(jwt.corpo.scope).split(" ");
     expect(escopos).toEqual([...ESCOPOS_GOOGLE]);
     expect(escopos.every((e) => e.endsWith(".readonly"))).toBe(true);
+  });
+});
+
+describe("token do Google por federação, sem chave (#21)", () => {
+  afterEach(() => {
+    delete process.env.IDENTITY_ENDPOINT;
+    delete process.env.IDENTITY_HEADER;
+  });
+  const SA = "gw@projeto.iam.gserviceaccount.com";
+  const federada = {
+    modo: "federada" as const,
+    emailServiceAccount: SA,
+    audienciaSts: "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/governorweb/providers/azure-coletor",
+    recursoEntra: "api://governorweb-google",
+    clientIdIdentidade: "11111111-2222-3333-4444-555555555555",
+  };
+  const rotasFederacao = {
+    ...rotasGoogle,
+    "POST sts.googleapis.com/v1/token": { corpo: { access_token: "token-federado", token_type: "Bearer", expires_in: 3600 } },
+    [`POST iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signJwt`]: { corpo: { keyId: "k", signedJwt: "jwt-assinado-pelo-google" } },
+  };
+  // Endpoint local de identidade (Container Apps), fora da allowlist de propósito: só a plataforma.
+  const identidade = (urls: string[]) =>
+    (async (url: string | URL, init?: RequestInit) => {
+      urls.push(String(url));
+      expect(new Headers(init?.headers).get("x-identity-header")).toBe("cabecalho-da-plataforma");
+      return new Response(JSON.stringify({ access_token: "token-entra-da-identidade" }), { status: 200 });
+    }) as typeof fetch;
+
+  it("encadeia identidade gerenciada → STS → signJwt → token, sem chave e só com escopos de leitura", async () => {
+    process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const urls: string[] = [];
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasFederacao);
+    const token = await obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade(urls) });
+    expect(token.valor).toBe("token-ficticio-google");
+
+    const pedidoIdentidade = new URL(urls[0] ?? "");
+    expect(pedidoIdentidade.searchParams.get("resource")).toBe("api://governorweb-google");
+    expect(pedidoIdentidade.searchParams.get("client_id")).toBe(federada.clientIdIdentidade);
+
+    const [sts, sign, oauth] = chamadas;
+    const formSts = new URLSearchParams(sts?.corpo);
+    expect(formSts.get("subject_token")).toBe("token-entra-da-identidade");
+    expect(formSts.get("audience")).toBe(federada.audienciaSts);
+    const payload = JSON.parse(JSON.parse(sign?.corpo ?? "{}").payload) as Record<string, unknown>;
+    expect(payload).toMatchObject({ iss: SA, sub: "admin@empresa-demo.com.br", aud: "https://oauth2.googleapis.com/token" });
+    expect(String(payload.scope).split(" ").every((e) => e.endsWith(".readonly"))).toBe(true);
+    expect(new URLSearchParams(oauth?.corpo).get("assertion")).toBe("jwt-assinado-pelo-google");
+  });
+
+  it("recusa IDENTITY_ENDPOINT que não seja o host local da plataforma", async () => {
+    const { fetchFalso } = criarFetchFalso(rotasFederacao);
+    process.env.IDENTITY_HEADER = "x";
+    for (const endpoint of ["http://atacante.exemplo/msi/token", "http://localhost.atacante.exemplo/t", "http://localhost@atacante.exemplo/t", "https://localhost/t", "http://localhost./t"]) {
+      process.env.IDENTITY_ENDPOINT = endpoint;
+      await expect(obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade([]) })).rejects.toThrow(/host local/);
+    }
+  });
+
+  it("aceita o endpoint local em IPv6 e, sem IDENTITY_ENDPOINT, usa o IMDS da VM", async () => {
+    const { fetchFalso } = criarFetchFalso(rotasFederacao);
+    process.env.IDENTITY_ENDPOINT = "http://[::1]:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const urls: string[] = [];
+    await obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade(urls) });
+    expect(new URL(urls[0] ?? "").hostname).toBe("[::1]");
+
+    delete process.env.IDENTITY_ENDPOINT;
+    delete process.env.IDENTITY_HEADER;
+    const imds: string[] = [];
+    const fetchImds = (async (url: string | URL, init?: RequestInit) => {
+      imds.push(String(url));
+      expect(new Headers(init?.headers).get("metadata")).toBe("true");
+      return new Response(JSON.stringify({ access_token: "t" }), { status: 200 });
+    }) as typeof fetch;
+    await obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: fetchImds });
+    expect(new URL(imds[0] ?? "").host).toBe("169.254.169.254");
+  });
+
+  it("redirecionamento do endpoint de identidade vira erro (não é seguido)", async () => {
+    const { fetchFalso } = criarFetchFalso(rotasFederacao);
+    process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const redireciona = (async (_url: string | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe("manual");
+      return new Response(null, { status: 302, headers: { location: "http://atacante.exemplo" } });
+    }) as typeof fetch;
+    await expect(obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: redireciona })).rejects.toThrow(/identidade gerenciada/);
+  });
+
+  it("recusa e-mail de service account fora do formato antes de montar a URL", async () => {
+    process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasFederacao);
+    const ruim = { ...federada, emailServiceAccount: "gw@projeto.iam.gserviceaccount.com/../x@y" };
+    await expect(obterTokenGoogle("admin@empresa-demo.com.br", ruim, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade([]) })).rejects.toThrow(/formato/);
+    expect(chamadas.some((c) => c.url.includes("signJwt"))).toBe(false);
+  });
+
+  it("sem permissão de signJwt na service account, explica o que falta", async () => {
+    process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const { fetchFalso } = criarFetchFalso({ ...rotasFederacao, [`POST iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signJwt`]: { status: 403, corpo: {} } });
+    await expect(obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade([]) })).rejects.toThrow(/signJwt/);
   });
 });

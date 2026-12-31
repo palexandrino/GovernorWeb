@@ -61,7 +61,7 @@ No `.env` da web, `GW_MS_CLIENT_ID` também aparece, mas só para montar o link 
 1. No Google Cloud, crie um projeto de laboratório e ative a **Admin SDK API**.
 2. **IAM > Service accounts > Create**: `governorweb-lab`. Não dê nenhuma role de IAM no projeto: o acesso vem só da delegação.
 3. Anote o **Unique ID** (numérico) e o e-mail da service account.
-4. Crie uma chave e copie `client_email` e `private_key`. Se a política `iam.disableServiceAccountKeyCreation` da organização bloquear a criação, é o comportamento seguro esperado: libere só no projeto de laboratório ou espere a federação de identidade (#21), que elimina a chave.
+4. **No Azure, não crie chave:** siga a seção 2.4 (federação). Só para rodar o coletor na sua máquina, crie uma chave e copie `client_email` e `private_key`. Se a política `iam.disableServiceAccountKeyCreation` da organização bloquear a criação, é o comportamento seguro esperado: libere só no projeto de laboratório.
 
 ### 2.2 Delegação em todo o domínio
 
@@ -76,12 +76,54 @@ https://www.googleapis.com/auth/admin.directory.user.readonly,https://www.google
 
 Os dois últimos (devices) são opcionais e usam token separado: sem eles a identidade é coletada e o inventário de devices fica de fora, com aviso.
 
-### 2.3 Configurar o coletor
+### 2.3 Configurar o coletor (só local, com chave)
 
 ```bash
 GW_GOOGLE_SA_EMAIL="governorweb-lab@<projeto>.iam.gserviceaccount.com"
 GW_GOOGLE_SA_KEY_PEM="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 ```
+
+### 2.4 Coletor no Azure sem chave (federação de identidade de carga de trabalho)
+
+O coletor usa a própria identidade gerenciada: o Entra ID emite um token para ela, o STS do Google troca por um token federado e a service account assina a asserção da delegação com a chave que fica só no Google (`signJwt`). Nenhuma chave existe fora do Google.
+
+1. **App do Entra que serve de audiência** (no tenant onde o coletor roda): crie um app registration `GovernorWeb Google (lab)` e defina o **Application ID URI** (ex.: `api://governorweb-google`). Em *Enterprise applications > Properties*, ligue **Assignment required = Yes**: sem isso, qualquer usuário do tenant consegue pedir token para essa audiência. Identidade gerenciada não aparece em *Users and groups* no portal, então atribua por PowerShell (Microsoft Graph):
+
+```powershell
+Connect-MgGraph -Scopes "AppRoleAssignment.ReadWrite.All","Application.Read.All"
+$sp  = Get-MgServicePrincipal -Filter "appId eq '<APP_ID_DO_APP_GOVERNORWEB_GOOGLE>'"
+$mi  = Get-MgServicePrincipal -Filter "displayName eq '<prefixo>-coletor-id'"
+New-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $mi.Id -PrincipalId $mi.Id -ResourceId $sp.Id -AppRoleId ([Guid]::Empty)
+```
+
+   Se a atribuição faltar, o Entra recusa o token da identidade com o erro `AADSTS501051` e o teste de acesso mostra que a identidade gerenciada não obteve token.
+2. **Pool e provedor no Google Cloud** (*IAM > Workload Identity Federation*):
+   - Pool `governorweb`, provedor OIDC `azure-coletor`.
+   - **Issuer:** `https://sts.windows.net/<TENANT_ID>/` (confira o `iss` do token: pode ser `https://login.microsoftonline.com/<TENANT_ID>/v2.0`).
+   - **Allowed audiences:** o Application ID URI do passo 1.
+   - **Attribute mapping:** `google.subject = assertion.sub` (para identidade gerenciada, o `sub` é o *Object ID* dela).
+   - **Attribute condition (obrigatória):** `assertion.sub == "<OBJECT_ID_DA_IDENTIDADE_DO_COLETOR>" && assertion.tid == "<TENANT_ID>"`. Sem ela, qualquer identidade do tenant que consiga um token para a audiência entra no pool.
+3. **Permissão na service account:** ative a API **IAM Service Account Credentials**. Dê ao principal `principal://iam.googleapis.com/projects/<NÚMERO_DO_PROJETO>/locations/global/workloadIdentityPools/governorweb/subject/<OBJECT_ID_DA_IDENTIDADE>`, **só na service account** (nunca no projeto), um papel que permita o `signJwt`:
+   - **Recomendado:** papel customizado só com a permissão `iam.serviceAccounts.signJwt` (o *Service Account Token Creator* também inclui `generateAccessToken`, `signBlob` e outras, que o GovernorWeb não usa e a allowlist bloqueia).
+   - Alternativa: *Service Account Token Creator*.
+
+   A barreira principal contra escrita continua sendo a delegação no Admin Console (2.2): autorize ali **apenas** os escopos `.readonly` listados.
+4. **Implantação:** em vez de `GW_GOOGLE_SA_KEY_PEM`, exporte antes do `implantar.sh`:
+
+```bash
+export GW_GOOGLE_SA_EMAIL='governorweb-lab@<projeto>.iam.gserviceaccount.com'
+export GW_GOOGLE_WIF_AUDIENCE='//iam.googleapis.com/projects/<NÚMERO>/locations/global/workloadIdentityPools/governorweb/providers/azure-coletor'
+export GW_GOOGLE_WIF_RECURSO_ENTRA='api://governorweb-google'
+```
+
+O Bicep passa esses valores e o client ID da identidade do coletor como variáveis comuns (não são segredos) e **não grava chave do Google** no Key Vault. A delegação em todo o domínio (2.2) continua igual: o Unique ID da service account não muda.
+
+5. **Conferir:** em *Conectores*, **Testar acesso** no conector Google. As mensagens apontam o passo que falta (token do Entra, STS ou permissão de `signJwt`).
+
+6. **Migrando de chave** (ambiente que já rodou com `GW_GOOGLE_SA_KEY_PEM`): o deploy incremental não apaga o que existia, e o `implantar.sh` avisa se o segredo antigo continuar lá. Depois de conferir que a federação funciona:
+   - apague a chave no Google (*IAM > Service accounts > <sa> > Keys*): é o passo que realmente a invalida;
+   - apague o segredo do Key Vault: `az keyvault secret delete --vault-name <cofre> --name gw-google-sa-key-pem` (e `az keyvault secret purge`, se o cofre não tiver purge protection);
+   - remova a atribuição *Key Vault Secrets User* da identidade do coletor nesse segredo (`az role assignment delete --assignee <principal-do-coletor> --scope <id-do-segredo>`).
 
 ## 3. Criar os conectores no painel
 

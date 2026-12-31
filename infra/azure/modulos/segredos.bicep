@@ -48,19 +48,26 @@ param msKeyPem string = ''
 param googleSaEmail string = ''
 
 @secure()
-@description('Chave privada (PEM) da service account do Google.')
+@description('Chave privada (PEM) da service account do Google. Só sem federação; com googleWifAudience, é ignorada.')
 param googleSaKeyPem string = ''
+
+@description('Audiência do provedor do pool de federação do Google. Com ela, o coletor não usa chave (recomendado).')
+param googleWifAudience string = ''
 
 var comColetor = !empty(coletorPrincipalId)
 var comMicrosoft = comColetor && !empty(msClientId)
 var comGoogle = comColetor && !empty(googleSaEmail)
+// Com federação, nenhuma chave do Google é gravada (exceção E6 encerrada).
+var comGoogleChave = comGoogle && empty(googleWifAudience)
 
 // Credencial pela metade falha no deploy, não na primeira coleta (as variáveis são usadas nas
 // condições dos segredos abaixo, então o ARM sempre as avalia).
 var validacaoMicrosoft = comMicrosoft && (empty(msCertPem) || empty(msKeyPem))
   ? fail('Com msClientId, informe também msCertPem e msKeyPem.')
   : true
-var validacaoGoogle = comGoogle && empty(googleSaKeyPem) ? fail('Com googleSaEmail, informe também googleSaKeyPem.') : true
+var validacaoGoogle = comGoogleChave && empty(googleSaKeyPem)
+  ? fail('Com googleSaEmail, informe googleWifAudience (federação, recomendado) ou googleSaKeyPem.')
+  : true
 
 resource cofre 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: cofreNome
@@ -133,7 +140,7 @@ resource segredoGoogleEmail 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if 
   properties: { value: googleSaEmail }
 }
 
-resource segredoGoogleKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comGoogle && validacaoGoogle) {
+resource segredoGoogleKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comGoogleChave && validacaoGoogle) {
   parent: cofre
   name: 'gw-google-sa-key-pem'
   properties: { value: googleSaKeyPem, contentType: 'application/x-pem-file' }
@@ -156,7 +163,8 @@ var segredosWeb = [
 var segredosColetor = concat(
   comColetor ? ['database-url'] : [],
   comMicrosoft ? ['gw-ms-client-id', 'gw-ms-cert-pem', 'gw-ms-key-pem'] : [],
-  comGoogle ? ['gw-google-sa-email', 'gw-google-sa-key-pem'] : []
+  comGoogle ? ['gw-google-sa-email'] : [],
+  comGoogleChave ? ['gw-google-sa-key-pem'] : []
 )
 
 resource refWeb 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = [

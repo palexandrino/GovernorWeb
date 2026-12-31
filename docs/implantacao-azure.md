@@ -60,7 +60,7 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 | `database-url` | ✓ | ✓ |
 | `nextauth-secret`, `totp-encryption-key`, `entra-*` | ✓ | — |
 | `gw-ms-client-id`, `gw-ms-cert-pem`, `gw-ms-key-pem` | — | ✓ |
-| `gw-google-sa-email`, `gw-google-sa-key-pem` | — | ✓ |
+| `gw-google-sa-email` e, só sem federação, `gw-google-sa-key-pem` | — | ✓ |
 
 A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
 
@@ -88,7 +88,11 @@ export GW_ENTRA_CLIENT_ID='...' GW_ENTRA_TENANT_ID='...' GW_ENTRA_CLIENT_SECRET=
 export GW_IMAGEM_COLETOR='<acr>.azurecr.io/governorweb-coletor@sha256:...'
 export GW_MS_CLIENT_ID='...'                      # app multi-tenant de coleta (ver docs/onboarding.md)
 export GW_MS_CERT_PEM="$(cat gw-ms.crt)" GW_MS_KEY_PEM="$(cat gw-ms.key)"
-export GW_GOOGLE_SA_EMAIL='...' GW_GOOGLE_SA_KEY_PEM='...'   # opcional
+export GW_GOOGLE_SA_EMAIL='...'                   # opcional: conector Google
+# Google sem chave (recomendado; ver docs/onboarding.md, seção 2.4). Com isso, nada de chave do Google no Key Vault.
+export GW_GOOGLE_WIF_AUDIENCE='//iam.googleapis.com/projects/<NÚMERO>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVEDOR>'
+export GW_GOOGLE_WIF_RECURSO_ENTRA='api://governorweb-google'
+# export GW_GOOGLE_SA_KEY_PEM='...'               # só sem federação
 ```
 
 Para não deixar senhas no histórico do shell, carregue as variáveis de um arquivo fora do repositório (`set -a; . ~/gw-lab.env; set +a`). O `.gitignore` e o `.dockerignore` já ignoram `*.env`.

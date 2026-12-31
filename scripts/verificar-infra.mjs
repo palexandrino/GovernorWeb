@@ -13,6 +13,8 @@
 //  5. Se o template tem coletor: ele existe, não tem ingress, usa só a identidade própria e não
 //     referencia segredo do painel.
 //  6. Key Vault em modo RBAC, sem access policies.
+//  7. Com federação do Google, a chave da service account não chega ao coletor: toda lista de
+//     segredos do coletor que cita gw-google-sa-key-pem precisa depender de googleWifAudience.
 //
 // As variáveis referenciadas por um recurso são expandidas antes da análise, então um
 // concat() ou uma lista em variável não escondem um segredo da checagem.
@@ -113,6 +115,16 @@ export function verificarTemplate(t, rotulo = "template") {
     const ids = Object.keys(coletor.r.identity?.userAssignedIdentities ?? {});
     if (ids.length !== 1 || !/coletor/i.test(ids[0] ?? "")) falhar("o coletor não usa só a identidade própria");
     for (const s of citaSegredoPainel(expandido(coletor.r, coletor.template))) falhar(`o coletor referencia ${s}`);
+  }
+
+  // 7. Chave do Google condicionada à ausência de federação (template de cima e módulo de segredos)
+  const listas = [
+    ["segredosColetor (template)", t.variables?.segredosColetor],
+    ["segredosColetor (módulo)", todos.find((x) => x.nome === "gravacaoSegredos")?.r?.properties?.template?.variables?.segredosColetor],
+  ];
+  for (const [onde, valor] of listas) {
+    const texto = JSON.stringify(valor ?? "");
+    if (texto.includes("gw-google-sa-key-pem") && !/googleWifAudience|comGoogleChave/.test(texto)) falhar(`${onde}: chave do Google entregue ao coletor mesmo com federação`);
   }
 
   return falhas;

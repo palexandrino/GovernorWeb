@@ -4,26 +4,11 @@
  */
 import { assinarJwt, corpoAssercao } from "../jwt";
 import type { CredencialGoogle } from "../credenciais";
+import { assinarNoGoogle, tokenDaIdentidadeGerenciada, trocarNoSts } from "./federacao";
 import { ErroToken, type TokenAcesso } from "../microsoft/token";
 
-/** Escopos pedidos ao Workspace. Toda mudança aqui precisa entrar em docs/permissions.md. */
-export const ESCOPOS_GOOGLE = [
-  "https://www.googleapis.com/auth/admin.directory.user.readonly",
-  "https://www.googleapis.com/auth/admin.directory.group.readonly",
-  "https://www.googleapis.com/auth/admin.directory.group.member.readonly",
-  "https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly",
-  "https://www.googleapis.com/auth/admin.reports.audit.readonly",
-] as const;
-
-/**
- * Escopos de devices (issue #19), pedidos num token SEPARADO: se o administrador ainda não
- * autorizou esses escopos na delegação, só o inventário de devices fica de fora (vira aviso),
- * sem derrubar a coleta de identidade.
- */
-export const ESCOPOS_DISPOSITIVOS_GOOGLE = [
-  "https://www.googleapis.com/auth/admin.directory.device.mobile.readonly",
-  "https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly",
-] as const;
+export { ESCOPOS_DISPOSITIVOS_GOOGLE, ESCOPOS_GOOGLE } from "./escopos";
+import { ESCOPOS_GOOGLE } from "./escopos";
 
 const ENDPOINT = "https://oauth2.googleapis.com/token";
 
@@ -32,15 +17,21 @@ export async function obterTokenGoogle(
   credencial: CredencialGoogle,
   fetchImpl: typeof fetch,
   escopos: readonly string[] = ESCOPOS_GOOGLE,
+  opcoes: { fetchIdentidade?: typeof fetch } = {},
 ): Promise<TokenAcesso> {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminDelegado)) throw new ErroToken("e-mail do administrador delegado inválido");
 
-  const assercao = assinarJwt(
-    {},
-    corpoAssercao(credencial.emailServiceAccount, ENDPOINT, { sub: adminDelegado, scope: escopos.join(" ") }),
-    credencial.chavePrivada,
-    "RS256",
-  );
+  const claims = corpoAssercao(credencial.emailServiceAccount, ENDPOINT, { sub: adminDelegado, scope: escopos.join(" ") });
+  const assercao =
+    credencial.modo === "chave"
+      ? assinarJwt({}, claims, credencial.chavePrivada, "RS256")
+      : // Sem chave: identidade gerenciada → STS → signJwt (ver federacao.ts).
+        await assinarNoGoogle(
+          credencial.emailServiceAccount,
+          await trocarNoSts(credencial.audienciaSts, await tokenDaIdentidadeGerenciada(credencial, opcoes.fetchIdentidade), fetchImpl),
+          claims,
+          fetchImpl,
+        );
   const corpo = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: assercao });
 
   const resposta = await fetchImpl(ENDPOINT, {

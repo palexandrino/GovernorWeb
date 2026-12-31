@@ -7,8 +7,8 @@
  *  - Microsoft: app registration multi-tenant do GovernorWeb com CERTIFICADO
  *    (sem client secret). Cada tenant monitorado aprova o consentimento do app.
  *  - Google: service account com delegação em todo o domínio e escopos `.readonly`.
- *    A chave privada fica fora do banco (Key Vault). Federação de identidade de carga
- *    de trabalho está registrada como evolução em docs/security-exceptions.md.
+ *    No Azure, sem chave: federação de identidade de carga de trabalho (issue #21) com a
+ *    identidade gerenciada do coletor. A chave privada fica só como alternativa local.
  */
 import { createHash, createPrivateKey, X509Certificate, type KeyObject } from "node:crypto";
 
@@ -19,10 +19,28 @@ export interface CredencialMicrosoft {
   x5tS256: string;
 }
 
-export interface CredencialGoogle {
+/** Chave da service account (desenvolvimento local). */
+export interface CredencialGoogleChave {
+  modo: "chave";
   emailServiceAccount: string;
   chavePrivada: KeyObject;
 }
+
+/** Federação sem chave: token da identidade gerenciada → STS do Google → signJwt. */
+export interface CredencialGoogleFederada {
+  modo: "federada";
+  emailServiceAccount: string;
+  /** //iam.googleapis.com/projects/NUM/locations/global/workloadIdentityPools/POOL/providers/PROV */
+  audienciaSts: string;
+  /** Application ID URI do app do Entra pedido à identidade gerenciada (audiência aceita pelo provedor). */
+  recursoEntra: string;
+  /** Client ID da identidade gerenciada (user-assigned) do coletor. */
+  clientIdIdentidade?: string;
+}
+
+export type CredencialGoogle = CredencialGoogleChave | CredencialGoogleFederada;
+
+const AUDIENCIA_STS = /^\/\/iam\.googleapis\.com\/projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/;
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -65,14 +83,31 @@ export function credencialMicrosoft(): CredencialMicrosoft {
 
 export function credencialGoogle(): CredencialGoogle {
   const email = ler("GW_GOOGLE_SA_EMAIL");
-  const chave = ler("GW_GOOGLE_SA_KEY_PEM");
-  if (!email || !chave) {
-    throw new ErroCredencial("Conector Google sem credencial: defina GW_GOOGLE_SA_EMAIL e GW_GOOGLE_SA_KEY_PEM.");
-  }
+  if (!email) throw new ErroCredencial("Conector Google sem credencial: defina GW_GOOGLE_SA_EMAIL.");
   if (!/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/.test(email)) {
     throw new ErroCredencial("GW_GOOGLE_SA_EMAIL precisa ser o e-mail de uma service account (…@….iam.gserviceaccount.com).");
   }
-  return { emailServiceAccount: email, chavePrivada: createPrivateKey(pem(chave)) };
+
+  // Federação tem precedência: com ela configurada, uma chave esquecida no ambiente é ignorada.
+  const audiencia = ler("GW_GOOGLE_WIF_AUDIENCE");
+  if (audiencia) {
+    if (!AUDIENCIA_STS.test(audiencia)) {
+      throw new ErroCredencial("GW_GOOGLE_WIF_AUDIENCE precisa ser //iam.googleapis.com/projects/NÚMERO/locations/global/workloadIdentityPools/POOL/providers/PROVEDOR.");
+    }
+    const recurso = ler("GW_GOOGLE_WIF_RECURSO_ENTRA");
+    if (!recurso || !/^(api:\/\/[A-Za-z0-9._\-/]{1,200}|https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._\-/]{0,200})$/.test(recurso)) {
+      throw new ErroCredencial("GW_GOOGLE_WIF_RECURSO_ENTRA precisa ser o Application ID URI do app do Entra (ex.: api://governorweb-google).");
+    }
+    const clientId = ler("GW_AZURE_CLIENT_ID");
+    if (clientId && !GUID.test(clientId)) throw new ErroCredencial("GW_AZURE_CLIENT_ID precisa ser um GUID.");
+    return { modo: "federada", emailServiceAccount: email, audienciaSts: audiencia, recursoEntra: recurso, ...(clientId ? { clientIdIdentidade: clientId } : {}) };
+  }
+
+  const chave = ler("GW_GOOGLE_SA_KEY_PEM");
+  if (!chave) {
+    throw new ErroCredencial("Conector Google sem credencial: defina GW_GOOGLE_WIF_AUDIENCE (federação, recomendado) ou GW_GOOGLE_SA_KEY_PEM (só local).");
+  }
+  return { modo: "chave", emailServiceAccount: email, chavePrivada: createPrivateKey(pem(chave)) };
 }
 
 export function ehGuid(valor: string): boolean {

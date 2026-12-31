@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, e a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web.
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, e a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade).
 
 ## ✨ Destaques
 
@@ -369,7 +369,7 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 
 ### 🖥 Fase 1b — Mais fontes (v0.2)
 - [x] **Coletor no Azure** (v0.2.0-alpha.2): Container App sem ingress, identidade própria e acesso ao Key Vault por segredo, conferido no CI.
-- [ ] **Workload identity federation** para o Google (sem chave da service account).
+- [x] **Google sem chave** (v0.2.0-alpha.3): federação de identidade de carga de trabalho com a identidade gerenciada do coletor e `signJwt` validado na allowlist.
 - [ ] **Coleta agendada** por conector (o teste de acesso já existe desde a v0.1.1).
 - [ ] Âncora externa da cadeia de auditoria em armazenamento imutável.
 - [ ] **AD on-premises:** coletor leve por LDAPS, só saída HTTPS; higiene e indicadores de exposição (AdminSDHolder, SPN, delegação irrestrita, krbtgt, LAPS).
