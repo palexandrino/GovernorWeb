@@ -31,6 +31,7 @@ model Organizacao {
   deteccoes    Deteccao[]
   mudancas     Mudanca[]
   alertas      AlertaSaida[]
+  revisoes     RevisaoAcesso[]
 
   @@map("organizacao")
 }
@@ -50,6 +51,9 @@ model Operador {
   auditorias RegistroAuditoria[]
   eventos    EventoSeguranca[]
   tokensCriados   TokenApi[] @relation("TokensCriados")
+  revisoesCriadas     RevisaoAcesso[] @relation("RevisoesCriadas")
+  revisoesEncerradas  RevisaoAcesso[] @relation("RevisoesEncerradas")
+  decisoesRevisao     RevisaoItem[]   @relation("DecisoesRevisao")
   tokensRevogados TokenApi[] @relation("TokensRevogados")
 
   @@unique([provedor, sujeitoExterno])
@@ -584,4 +588,60 @@ model DispositivoConta {
   @@id([dispositivoId, contaId])
   @@index([organizacaoId, contaId], map: "dispositivo_conta_conta_idx")
   @@map("dispositivo_conta")
+}
+
+/// Revisão de acesso (M5). Aberta e encerrada só pelas funções do banco (revisao_abrir, revisao_encerrar).
+model RevisaoAcesso {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  nome          String
+  escopo        String
+  conectorId    String?   @map("conector_id") @db.Uuid
+  conectorNome  String?   @map("conector_nome")
+  prazoEm       DateTime  @map("prazo_em") @db.Timestamptz(6)
+  estado        String    @default(dbgenerated("'ABERTA'::text"))
+  criadaPor     String    @map("criada_por") @db.Uuid
+  criadaEm      DateTime  @default(dbgenerated("now()")) @map("criada_em") @db.Timestamptz(6)
+  encerradaPor  String?   @map("encerrada_por") @db.Uuid
+  encerradaEm   DateTime? @map("encerrada_em") @db.Timestamptz(6)
+
+  organizacao Organizacao   @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  criador     Operador      @relation("RevisoesCriadas", fields: [criadaPor], references: [id], onDelete: NoAction)
+  encerrador  Operador?     @relation("RevisoesEncerradas", fields: [encerradaPor], references: [id], onDelete: NoAction)
+  itens       RevisaoItem[]
+
+  @@unique([organizacaoId, id])
+  @@index([organizacaoId, criadaEm(sort: Desc)])
+  @@map("revisao_acesso")
+}
+
+/// Item da revisão: foto da conta na abertura (evidência) e a decisão.
+model RevisaoItem {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId  String    @map("organizacao_id") @db.Uuid
+  revisaoId      String    @map("revisao_id") @db.Uuid
+  contaId        String    @map("conta_id") @db.Uuid
+  conectorId     String    @map("conector_id") @db.Uuid
+  pessoaId       String?   @map("pessoa_id") @db.Uuid
+  conectorNome   String    @map("conector_nome")
+  contaLogin     String    @map("conta_login")
+  contaEmail     String?   @map("conta_email")
+  contaNome      String?   @map("conta_nome")
+  tipoConta      String    @map("tipo_conta")
+  habilitada     Boolean?
+  mfaRegistrado  Boolean?  @map("mfa_registrado")
+  ultimoLoginEm  DateTime? @map("ultimo_login_em") @db.Timestamptz(6)
+  papeis         Json      @default(dbgenerated("'[]'::jsonb"))
+  papeisTruncados Boolean  @default(dbgenerated("false")) @map("papeis_truncados")
+  decisao        String    @default(dbgenerated("'PENDENTE'::text"))
+  decididaPor    String?   @map("decidida_por") @db.Uuid
+  decididaEm     DateTime? @map("decidida_em") @db.Timestamptz(6)
+  justificativa  String?
+
+  revisao  RevisaoAcesso @relation(fields: [organizacaoId, revisaoId], references: [organizacaoId, id], onDelete: Cascade)
+  decisor  Operador?     @relation("DecisoesRevisao", fields: [decididaPor], references: [id], onDelete: NoAction)
+
+  @@unique([revisaoId, contaId])
+  @@index([organizacaoId, revisaoId])
+  @@map("revisao_item")
 }

@@ -10,6 +10,7 @@ import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import { situacaoAncora } from "@/lib/ancora/estado";
 import { CATALOGO, VERSAO_CATALOGO, type DefinicaoMetrica } from "./catalogo";
 import { calcularRiscos } from "@/lib/risco/calcular";
+import { indicadoresRevisao } from "@/lib/revisao/consulta";
 
 /** Conector com coleta concluída nas últimas 26 horas conta como coberto (diária com folga). */
 export const JANELA_COBERTURA_MS = 26 * 3_600_000;
@@ -135,6 +136,20 @@ export async function calcularMetricas(tx: TransacaoOrganizacao, organizacaoId: 
   valores.set("identity.privileged_role_grants_30d", { valor: concessoes, detalhe: { janelaDias: 30 }, coletadoEm: maisAntigo, indeterminado: semColeta });
   const emRisco = [...riscos.values()].filter((r) => r.score >= 50);
   valores.set("identity.high_risk_people", { valor: emRisco.length, detalhe: { criticas: emRisco.filter((r) => r.faixa === "CRITICO").length }, coletadoEm: maisAntigo, indeterminado: semColeta });
+  // Revisão de acesso (M5): data da última concluída e revogações que a coleta ainda mostra.
+  const revisao = await indicadoresRevisao(tx);
+  valores.set("access.days_since_last_review", {
+    valor: revisao.ultimaConcluidaEm ? Math.floor((agora.getTime() - revisao.ultimaConcluidaEm.getTime()) / 86_400_000) : 0,
+    detalhe: { ultimaConcluidaEm: revisao.ultimaConcluidaEm?.toISOString() ?? null, escopo: revisao.ultimaConcluidaEscopo, itens: revisao.ultimaConcluidaItens },
+    coletadoEm: agora.toISOString(),
+    indeterminado: revisao.ultimaConcluidaEm === null,
+  });
+  valores.set("access.revocations_not_applied", {
+    valor: revisao.naoAplicadas,
+    detalhe: { revogacoes: revisao.revogacoes, semColetaDaConta: revisao.indeterminadas },
+    coletadoEm: maisAntigo,
+    indeterminado: revisao.truncado || revisao.indeterminadas > 0 || (semColeta && revisao.revogacoes > 0),
+  });
   valores.set("platform.collection_coverage", {
     valor: conectores.length ? percentualParaBaixo(cobertos, conectores.length) : 0,
     detalhe: { conectores: conectores.length, cobertos, janelaHoras: JANELA_COBERTURA_MS / 3_600_000 },

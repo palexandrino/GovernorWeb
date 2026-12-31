@@ -32,6 +32,9 @@ export const ACOES_AUDITORIA = [
   "METRICAS_CONSULTADAS",
   "DETECCAO_TRIADA",
   "DETECCOES_CONSULTADAS",
+  "REVISAO_ABERTA",
+  "REVISAO_DECIDIDA",
+  "REVISAO_ENCERRADA",
 ] as const;
 
 const esquemaRegistro = z.object({
