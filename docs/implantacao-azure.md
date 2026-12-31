@@ -157,7 +157,53 @@ az role assignment list --all --assignee "$coletor" --query "[?roleDefinitionNam
 
 O cofre é privado, então o teste de leitura negada (a web tentando ler `gw-ms-key-pem`) só dá para fazer de dentro da rede: no console do container da web, `curl` no endpoint de token da identidade gerenciada e depois no Key Vault deve voltar **403 Forbidden**.
 
-## 6. Remover e recriar
+## 6. Âncora externa da trilha de auditoria
+
+Com o coletor, o deploy cria uma conta de armazenamento só para a âncora da cadeia de auditoria (exceção E1, mitigada): sem chave compartilhada, sem acesso público, com endpoint privado, imutabilidade por versão no container `ancora-auditoria` (parâmetro `retencaoAncoraDias`, padrão 365 dias, mínimo 30), versionamento, diagnóstico de leitura, escrita e exclusão para o Log Analytics, trava contra exclusão e cinco alertas no Azure Monitor:
+
+- **batimento parado:** nenhuma linha `gw-ancora-v1` do coletor em 3 horas (coletor parado). O coletor escreve um batimento geral a cada rodada, mesmo sem nenhum registro;
+- **organização sem batimento:** uma organização que teve âncora nas últimas 24 horas some do log por mais de 3 horas (ancoragem dela suprimida);
+- **divergência ou falha:** o coletor achou a cadeia diferente das âncoras externas, não conseguiu gravar, viu anomalia no Blob ou não iniciou;
+- **operação inesperada no armazenamento:** exclusão, cópia ou gravação por outra identidade que não a do coletor (StorageBlobLogs);
+- **plano de controle:** política de imutabilidade alterada ou apagada, trava removida, configuração da conta alterada ou apagada, ou atribuição de papel no resource group (Activity Log).
+
+Para receber os alertas por e-mail, defina `GW_EMAIL_ALERTAS` antes do deploy. Sem ele, os alertas aparecem só no portal (Monitor → Alertas).
+
+A cada hora, o coletor lê os registros novos de cada organização até o fim, recalcula a cadeia desde a última âncora (sem usar função do banco para saber onde ela termina) e escreve a cabeça no log (sequência e hash, nunca o conteúdo). Quando a cabeça muda, grava `<organização>/<sequência>-<hash>.json` no Blob. Na partida, lê todas as âncoras do Blob e confere cada uma contra a cadeia antes de seguir. A tela **Configurações** mostra a última âncora e avisa quando há registros sem âncora há mais de 3 horas ou quando a trilha não bate com ela.
+
+**Ordem do primeiro deploy.** Cada versão de blob herda a política de imutabilidade vigente quando é criada, e a política nasce desbloqueada. Por isso o coletor só grava no Blob depois do bloqueio:
+
+1. Deploy normal: o Blob fica criado, mas o coletor grava só no log (`GW_ANCORA_BLOB_ATIVA` vazio ou `false`).
+2. Bloqueie a política (irreversível: ninguém mais encurta a retenção da política nem apaga a conta enquanto houver âncora dentro dela):
+
+   ```bash
+   conta=$(az deployment group show -g <rg> -n <deploy> --query properties.outputs.contaAncora.value -o tsv)
+   etag=$(az storage container immutability-policy show --account-name "$conta" -c ancora-auditoria --query etag -o tsv)
+   az storage container immutability-policy lock --account-name "$conta" -c ancora-auditoria --if-match "$etag"
+   ```
+
+3. `export GW_ANCORA_BLOB_ATIVA=true GW_ANCORA_POLITICA_BLOQUEADA=true` e rode o deploy de novo. A segunda variável impede o deploy de reenviar a política (a API só cria ou altera política desbloqueada); mantenha as duas em todos os deploys seguintes.
+
+**Verificar a trilha** de dentro da rede, no próprio coletor, que alcança o banco e o endpoint privado do Blob:
+
+```bash
+az containerapp exec -g <rg> -n "$GW_PREFIXO-coletor" \
+  --command "node_modules/.bin/tsx --conditions=react-server src/coletor/verificar-auditoria.ts --blob"
+```
+
+A verificação recalcula a cadeia inteira em Node, sem chamar função do banco, lista todas as âncoras e versões do Blob (sequência e hash estão no nome) e imprime `OK` por organização ou `FALHA` com o motivo: cadeia quebrada (registro alterado, apagado ou fora de ordem), sequência ancorada com outro hash (log reescrito, inclusive com os hashes recalculados, ou âncora plantada), duas âncoras diferentes para a mesma sequência, sequência ancorada que sumiu (corte do fim), âncora sobrescrita ou apagada no Blob, organização com registros e sem âncora, ou registros sem âncora há mais de 3 horas (`--atraso-max-horas` muda o limite). Saída 0 = íntegro, 1 = falha de integridade, 2 = uso, 3 = erro de execução (não conclui nada). Se o `az containerapp exec` da sua versão do CLI não aceitar argumentos no `--command`, abra o shell (`--command sh`) e rode o comando lá dentro.
+
+A segunda cópia, no Log Analytics (retenção de 90 dias do workspace), serve quando o Blob não estiver à mão. Exporte as linhas e verifique com `--ancoras` numa máquina que alcance o banco (o PostgreSQL é privado):
+
+```bash
+az monitor log-analytics query -w <workspace-id> -o json --timespan P90D \
+  --analytics-query "ContainerAppConsoleLogs | where ContainerAppName == '$GW_PREFIXO-coletor' and Log contains 'gw-ancora-v1' | project Log" > ancoras.json
+npm run auditoria:verificar -- --ancoras ancoras.json
+```
+
+Remover o resource group exige tirar a trava `*-nao-apagar` da conta da âncora. Com a política bloqueada, a conta só sai depois que todas as âncoras passarem da retenção.
+
+## 7. Remover e recriar
 
 O Key Vault tem purge protection e nome fixo, derivado do prefixo e do resource group. Se você apagar o resource group e recriar com o mesmo prefixo em até 90 dias, o nome colide com o cofre em soft delete, que não pode ser expurgado. Há duas saídas:
 
@@ -177,3 +223,6 @@ O Key Vault tem purge protection e nome fixo, derivado do prefixo e do resource 
 - PostgreSQL Flexible Server, rede privada: https://learn.microsoft.com/azure/postgresql/flexible-server/concepts-networking-private
 - Prisma, TLS no motor de migração (`sslaccept=strict`): https://www.prisma.io/docs/orm/overview/databases/postgresql
 - Key Vault, soft delete e purge protection: https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview
+- Blob, imutabilidade por versão e políticas de retenção (WORM): https://learn.microsoft.com/azure/storage/blobs/immutable-version-level-worm-policies e https://learn.microsoft.com/azure/storage/blobs/immutable-policy-configure-version-scope
+- Blob sem chave compartilhada (só Entra ID): https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent
+- Container Apps, tabela `ContainerAppConsoleLogs` no Log Analytics: https://learn.microsoft.com/azure/azure-monitor/reference/tables/containerappconsolelogs

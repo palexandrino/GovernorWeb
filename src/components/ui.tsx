@@ -75,7 +75,7 @@ export function SeloMfa({ registrado, resistente }: { registrado: boolean | null
 }
 
 // Maps em vez de objetos indexados por texto (evita injeção de propriedade).
-const CLASSE_LACUNA = new Map([
+export const CLASSE_LACUNA = new Map([
   ["OK", "border-emerald-800/70 bg-emerald-950/60 text-emerald-300"],
   ["ATENCAO", "border-amber-800/70 bg-amber-950/60 text-amber-300"],
   ["CRITICO", "border-red-800/70 bg-red-950/60 text-red-300"],

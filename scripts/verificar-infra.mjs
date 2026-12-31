@@ -15,6 +15,12 @@
 //  6. Key Vault em modo RBAC, sem access policies.
 //  7. Com federação do Google, a chave da service account não chega ao coletor: toda lista de
 //     segredos do coletor que cita gw-google-sa-key-pem precisa depender de googleWifAudience.
+//  8. Âncora da auditoria (E1): conta sem chave compartilhada, sem acesso público (nem pela rede),
+//     só HTTPS com TLS 1.2, sem replicação entre tenants e com imutabilidade por versão; serviço
+//     Blob com versionamento e diagnóstico; container com política de imutabilidade (retenção mínima
+//     de 30 dias, sem append protegido); trava contra exclusão; alerta de batimento; e um único papel
+//     no armazenamento: Storage Blob Data Contributor, só no container e só para o coletor (conferido
+//     pelo valor que o template de cima passa ao módulo).
 //
 // As variáveis referenciadas por um recurso são expandidas antes da análise, então um
 // concat() ou uma lista em variável não escondem um segredo da checagem.
@@ -33,6 +39,29 @@ const PAPEIS_SENSIVEIS = new Map([
   ["8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "Owner"],
   ["18d7d88d-d35e-4fb5-a5c3-7773c20a72d9", "User Access Administrator"],
 ]);
+// Papéis de dados do Blob (e o Contributor/Owner de dados), que só podem existir no container da âncora.
+const PAPEIS_BLOB = new Map([
+  ["ba92f5b4-2d11-453d-a403-e96b0029c9fe", "Storage Blob Data Contributor"],
+  ["b7e6dc6d-f1e8-4753-8033-0f276bb0955b", "Storage Blob Data Owner"],
+  ["2a2b9908-6ea1-4ae2-8e65-a410df84e7d1", "Storage Blob Data Reader"],
+  ["17d1049b-9a84-46fb-8f53-869881c3d3ab", "Storage Account Contributor"],
+  ["b24988ac-6180-42a0-ab88-20f7382dd24c", "Contributor"],
+]);
+const PAPEL_ANCORA = "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
+
+/** Expande variables('x') de uma expressão (um nível por rodada, até 5). */
+function expandirExpressao(valor, template) {
+  let texto = String(valor ?? "");
+  for (let i = 0; i < 5; i++) {
+    const novo = texto.replace(/variables\('([A-Za-z0-9_]+)'\)/g, (_, n) => {
+      const v = template.variables ? Object.getOwnPropertyDescriptor(template.variables, n)?.value : undefined;
+      return v === undefined ? `variables('${n}')` : `'${String(v)}'`;
+    });
+    if (novo === texto) break;
+    texto = novo;
+  }
+  return texto.toLowerCase();
+}
 const SEGREDOS_PAINEL = ["nextauth-secret", "totp-encryption-key", "entra-client-id", "entra-client-secret", "entra-tenant-id"];
 const PARAMETROS_COLETOR = ["msCertPem", "msKeyPem", "googleSaKeyPem"];
 
@@ -73,6 +102,59 @@ export function verificarTemplate(t, rotulo = "template") {
 
   for (const { nome, caminho, r, template } of todos) {
     const onde = `${caminho}/${nome}`;
+
+    // 8. Papéis no armazenamento: só o Contributor de dados do Blob, no container, para o coletor.
+    if (tipo(r) === "microsoft.authorization/roleassignments") {
+      const papelId = expandirExpressao(r.properties?.roleDefinitionId, template);
+      const papelBlob = [...PAPEIS_BLOB].find(([guid]) => papelId.includes(guid));
+      const escopo = String(r.scope ?? "");
+      const noArmazenamento = /Microsoft\.Storage\//i.test(escopo);
+      if (papelBlob || noArmazenamento) {
+        if (!papelBlob || papelBlob[0] !== PAPEL_ANCORA) falhar(`${onde}: papel ${papelBlob?.[1] ?? papelId} no armazenamento (só Storage Blob Data Contributor é permitido)`);
+        if (!/blobServices\/containers/i.test(escopo)) falhar(`${onde}: papel de dados do Blob fora do escopo do container da âncora (${escopo || "escopo do deploy"})`);
+        if (!/^\[parameters\('coletorPrincipalId'\)\]$/.test(String(r.properties?.principalId ?? ""))) falhar(`${onde}: papel de dados do Blob para outra identidade que não o coletor`);
+      }
+    }
+
+    if (tipo(r) === "microsoft.storage/storageaccounts") {
+      const p = r.properties ?? {};
+      if (p.allowSharedKeyAccess !== false) falhar(`${onde}: conta de armazenamento aceita chave compartilhada`);
+      if (p.publicNetworkAccess !== "Disabled") falhar(`${onde}: conta de armazenamento com acesso de rede público`);
+      if (p.networkAcls?.defaultAction !== "Deny") falhar(`${onde}: conta de armazenamento sem negar a rede por padrão`);
+      if (p.allowBlobPublicAccess !== false) falhar(`${onde}: conta de armazenamento permite blob público`);
+      if (p.supportsHttpsTrafficOnly !== true || p.minimumTlsVersion !== "TLS1_2") falhar(`${onde}: conta de armazenamento aceita HTTP ou TLS antigo`);
+      if (p.allowCrossTenantReplication !== false) falhar(`${onde}: conta de armazenamento permite replicação entre tenants`);
+      if (p.immutableStorageWithVersioning?.enabled !== true) falhar(`${onde}: conta sem imutabilidade por versão`);
+      const doTemplate = todos.filter((x) => x.template === template);
+      if (!doTemplate.some((x) => tipo(x.r) === "microsoft.authorization/locks" && x.r.properties?.level === "CanNotDelete")) falhar(`${onde}: conta da âncora sem trava contra exclusão`);
+      const regras = doTemplate.filter((x) => tipo(x.r) === "microsoft.insights/scheduledqueryrules" && x.r.properties?.enabled === true).map((x) => JSON.stringify(x.r.properties?.criteria ?? ""));
+      const exigidas = [
+        ["batimento", (q) => q.includes("gw-ancora-v1") && !q.includes("organizacaoId")],
+        ["batimento por organização", (q) => q.includes("gw-ancora-v1") && q.includes("organizacaoId")],
+        ["divergência", (q) => q.includes("cadeia de auditoria")],
+        ["operação no armazenamento", (q) => q.includes("StorageBlobLogs")],
+      ];
+      for (const [nome, casa] of exigidas) if (!regras.some(casa)) falhar(`${onde}: sem alerta ligado de ${nome} da âncora`);
+      if (!doTemplate.some((x) => tipo(x.r) === "microsoft.insights/activitylogalerts" && x.r.properties?.enabled === true && /immutabilityPolicies\/delete/.test(JSON.stringify(x.r.properties?.condition ?? "")))) falhar(`${onde}: sem alerta ligado do plano de controle da âncora`);
+      const diag = doTemplate.find((x) => tipo(x.r) === "microsoft.insights/diagnosticsettings");
+      const categorias = new Set((diag?.r.properties?.logs ?? []).filter((l) => l.enabled === true).map((l) => l.category));
+      if (!categorias.has("StorageWrite") || !categorias.has("StorageDelete")) falhar(`${onde}: diagnóstico do Blob sem escrita e exclusão ligadas`);
+    }
+    if (tipo(r) === "microsoft.storage/storageaccounts/blobservices" && r.properties?.isVersioningEnabled !== true) falhar(`${onde}: Blob sem versionamento`);
+    if (tipo(r) === "microsoft.storage/storageaccounts/blobservices/containers") {
+      const politica = todos.find((x) => tipo(x.r) === "microsoft.storage/storageaccounts/blobservices/containers/immutabilitypolicies" && x.template === template);
+      if (r.properties?.immutableStorageWithVersioning?.enabled !== true || !politica) falhar(`${onde}: container sem política de imutabilidade`);
+      if (r.properties?.publicAccess !== "None") falhar(`${onde}: container com acesso público`);
+      if (politica) {
+        const pp = politica.r.properties ?? {};
+        if (pp.allowProtectedAppendWrites !== false) falhar(`${onde}: política de imutabilidade com append protegido`);
+        const dias = pp.immutabilityPeriodSinceCreationInDays;
+        const parametro = /parameters\('([A-Za-z0-9_]+)'\)/.exec(String(dias))?.[1];
+        const definicao = parametro && template.parameters ? Object.getOwnPropertyDescriptor(template.parameters, parametro)?.value : undefined;
+        const minimo = typeof dias === "number" ? dias : definicao?.minValue;
+        if (typeof minimo !== "number" || minimo < 30) falhar(`${onde}: retenção da âncora sem piso de 30 dias`);
+      }
+    }
 
     // 1 e 2. Atribuições de papel
     if (tipo(r) === "microsoft.authorization/roleassignments") {
@@ -126,6 +208,18 @@ export function verificarTemplate(t, rotulo = "template") {
     const texto = JSON.stringify(valor ?? "");
     if (texto.includes("gw-google-sa-key-pem") && !/googleWifAudience|comGoogleChave/.test(texto)) falhar(`${onde}: chave do Google entregue ao coletor mesmo com federação`);
   }
+
+  // 8. Com coletor, existe a conta imutável da âncora, o módulo recebe a identidade do coletor e o coletor recebe a URL.
+  const moduloAncora = todos.find((x) => x.caminho === "raiz" && tipo(x.r) === "microsoft.resources/deployments" && x.r.properties?.template?.resources && JSON.stringify(x.r.properties.template.resources).includes("immutabilityPolicies"));
+  const parametroPrincipal = moduloAncora?.r.properties?.parameters?.coletorPrincipalId;
+  const principalAncora = String(typeof parametroPrincipal === "string" ? parametroPrincipal : (parametroPrincipal?.value ?? ""));
+  const formatoEsperado = /^\[if\(variables\('comColetor'\), createObject\('value', reference\('identidadeColetor'\)\.principalId\), createObject\('value', ''\)\)\]$/;
+  if (moduloAncora && !formatoEsperado.test(principalAncora)) falhar("o módulo da âncora recebe outra identidade que não a do coletor");
+  if (coletor) {
+    if (!todos.some((x) => tipo(x.r) === "microsoft.storage/storageaccounts")) falhar("coletor sem a conta imutável da âncora de auditoria");
+    if (!expandido(coletor.r, coletor.template).includes("GW_ANCORA_BLOB_URL")) falhar("o coletor não recebe GW_ANCORA_BLOB_URL");
+  }
+  if (web && /GW_ANCORA|ancora/i.test(expandido(web.r, web.template))) falhar("a web recebe configuração da âncora de auditoria");
 
   return falhas;
 }

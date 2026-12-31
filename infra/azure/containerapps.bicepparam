@@ -19,6 +19,10 @@ param entraClientSecret = readEnvironmentVariable('GW_ENTRA_CLIENT_SECRET')
 // Coletor (opcional). Sem GW_IMAGEM_COLETOR, nada do coletor é implantado.
 // As credenciais dos tenants vão só para a identidade do coletor (ver docs/implantacao-azure.md).
 param imagemColetor = readEnvironmentVariable('GW_IMAGEM_COLETOR', '')
+// Âncora da trilha de auditoria no Blob: ligue (true) só depois de bloquear a política de imutabilidade.
+param ancoraBlobAtiva = readEnvironmentVariable('GW_ANCORA_BLOB_ATIVA', 'false') == 'true'
+param emailAlertasAuditoria = readEnvironmentVariable('GW_EMAIL_ALERTAS', '')
+param politicaAncoraBloqueada = readEnvironmentVariable('GW_ANCORA_POLITICA_BLOQUEADA', 'false') == 'true'
 param msClientId = readEnvironmentVariable('GW_MS_CLIENT_ID', '')
 param msCertPem = readEnvironmentVariable('GW_MS_CERT_PEM', '')
 param msKeyPem = readEnvironmentVariable('GW_MS_KEY_PEM', '')

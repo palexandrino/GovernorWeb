@@ -20,6 +20,20 @@ param local string = resourceGroup().location
 @description('Imagem da aplicação, de preferência por digest (registro/governorweb@sha256:...).')
 param imagem string
 
+@minValue(30)
+@maxValue(3650)
+@description('Retenção imutável de cada âncora da trilha de auditoria, em dias (só com o coletor).')
+param retencaoAncoraDias int = 365
+
+@description('Liga a gravação da âncora no Blob. Deixe false no primeiro deploy, bloqueie a política de imutabilidade e então ligue (docs/implantacao-azure.md, seção 6).')
+param ancoraBlobAtiva bool = false
+
+@description('E-mail que recebe os alertas da trilha de auditoria (opcional).')
+param emailAlertasAuditoria string = ''
+
+@description('true depois de bloquear a política de imutabilidade da âncora: o deploy deixa de reenviá-la.')
+param politicaAncoraBloqueada bool = false
+
 @description('Imagem do coletor (docker build --target coletor), de preferência por digest. Vazio = sem coletor.')
 param imagemColetor string = ''
 
@@ -129,6 +143,22 @@ module base 'modulos/base.bicep' = {
     acrNome: acrNome
     identidadeNome: identidade.name
     identidadeColetorNome: comColetor ? identidadeColetor.name : ''
+  }
+}
+
+// Âncora externa da cadeia de auditoria (E1): só com o coletor, que é quem exporta.
+module ancora 'modulos/ancora.bicep' = if (comColetor) {
+  name: 'governorweb-ancora'
+  params: {
+    prefixo: prefixo
+    local: local
+    redeId: base.outputs.redeId
+    coletorPrincipalId: comColetor ? identidadeColetor!.properties.principalId : ''
+    retencaoDias: retencaoAncoraDias
+    logsId: base.outputs.logsId
+    nomeColetor: '${prefixo}-coletor'
+    emailAlertas: emailAlertasAuditoria
+    politicaBloqueada: politicaAncoraBloqueada
   }
 }
 
@@ -295,14 +325,19 @@ resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicac
           resources: { cpu: json('0.5'), memory: '1Gi' }
           env: concat(
             envSegredosColetor,
-            // Federação do Google: valores públicos (não são segredos) e o client ID da identidade
-            // gerenciada do coletor, usada para pedir o token do Entra que o STS do Google troca.
+            // Client ID da identidade gerenciada do coletor (valor público): pede o token do Entra
+            // que o STS do Google troca e o token do Storage para gravar a âncora de auditoria.
+            [
+              { name: 'GW_AZURE_CLIENT_ID', value: identidadeColetor!.properties.clientId }
+              { name: 'GW_ANCORA_DESTINOS', value: ancoraBlobAtiva ? 'log,blob' : 'log' }
+              { name: 'GW_ANCORA_BLOB_URL', value: ancora!.outputs.urlContainer }
+            ],
+            // Federação do Google: valores públicos (não são segredos).
             empty(googleWifAudience) || !validacaoFederacao
               ? []
               : [
                   { name: 'GW_GOOGLE_WIF_AUDIENCE', value: googleWifAudience }
                   { name: 'GW_GOOGLE_WIF_RECURSO_ENTRA', value: googleWifRecursoEntra }
-                  { name: 'GW_AZURE_CLIENT_ID', value: identidadeColetor!.properties.clientId }
                 ]
           )
         }
@@ -324,3 +359,4 @@ output ipSaida string = base.outputs.ipSaida
 output principalWeb string = identidade.properties.principalId
 output principalColetor string = comColetor ? identidadeColetor!.properties.principalId : ''
 output segredosColetor array = comColetor ? segredosColetor : []
+output contaAncora string = comColetor ? ancora!.outputs.nomeConta : ''

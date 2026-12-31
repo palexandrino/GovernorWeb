@@ -390,6 +390,7 @@ output logsId string = logs.id
 output logsNome string = logs.name
 output cofreNome string = cofre.name
 output cofreUri string = cofre.properties.vaultUri
+output redeId string = rede.id
 output subnetAplicacaoId string = '${rede.id}/subnets/aplicacao'
 output subnetMigracaoId string = '${rede.id}/subnets/migracao'
 output postgresHost string = postgres.properties.fullyQualifiedDomainName

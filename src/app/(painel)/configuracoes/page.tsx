@@ -1,22 +1,63 @@
 import type { Metadata } from "next";
 import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
-import { Cabecalho, Cartao, Selo } from "@/components/ui";
+import { Cabecalho, Cartao, CLASSE_LACUNA, dataHora, Selo } from "@/components/ui";
+import { situacaoAncora, type SituacaoAncora } from "@/lib/ancora/estado";
 import Retencao from "./Retencao";
 import AcessoTimeline from "./AcessoTimeline";
 
 export const metadata: Metadata = { title: "Configurações · GovernorWeb" };
 
+const ANCORA = new Map<SituacaoAncora, { rotulo: string; classe?: string; texto: string }>(Object.entries({
+  SEM_REGISTROS: { rotulo: "Sem registros", texto: "A trilha de auditoria desta organização ainda está vazia." },
+  EM_DIA: { rotulo: "Âncora em dia", classe: CLASSE_LACUNA.get("OK"), texto: "A cabeça atual da cadeia já está guardada fora do banco." },
+  PENDENTE: { rotulo: "Aguardando a próxima rodada", classe: CLASSE_LACUNA.get("ATENCAO"), texto: "Há registros novos. O coletor exporta a cabeça da cadeia na próxima rodada (padrão: a cada hora)." },
+  DIVERGENTE: {
+    rotulo: "Trilha divergente da âncora",
+    classe: CLASSE_LACUNA.get("CRITICO"),
+    texto: "A trilha no banco não bate com a última âncora registrada (registro cortado, restaurado de backup ou reescrito). Rode a verificação contra as âncoras externas e trate como incidente.",
+  },
+  ATRASADA: {
+    rotulo: "Âncora atrasada",
+    classe: CLASSE_LACUNA.get("CRITICO"),
+    texto: "Há registros sem âncora externa há mais de 3 horas. Confira se o coletor está rodando e o log dele (falha ao ancorar).",
+  },
+}) as [SituacaoAncora, { rotulo: string; classe?: string; texto: string }][]);
+
 export default async function Configuracoes() {
   const sessao = await exigirSessao("ADMIN");
-  const { org, membros } = await comOrganizacao(sessao, async (tx) => ({
-    org: await tx.organizacao.findUniqueOrThrow({ where: { id: sessao.organizacaoId }, select: { retencaoEventosDias: true } }),
-    membros: await tx.membro.findMany({ include: { operador: { select: { nome: true, email: true } } }, orderBy: { criadoEm: "asc" } }),
-  }));
+  const { org, membros, cabeca, ancora, primeiroPendente, naSeqAncorada } = await comOrganizacao(sessao, async (tx) => {
+    const cabeca = await tx.registroAuditoria.findFirst({ orderBy: { seq: "desc" }, select: { seq: true, criadoEm: true } });
+    const ancora = await tx.auditoriaAncora.findFirst({ orderBy: [{ seq: "desc" }, { exportadaEm: "desc" }], select: { seq: true, hash: true, exportadaEm: true, destinos: true } });
+    const naSeqAncorada = ancora ? await tx.registroAuditoria.findFirst({ where: { seq: ancora.seq }, select: { hash: true } }) : null;
+    const primeiroPendente = await tx.registroAuditoria.findFirst({
+      where: { seq: { gt: ancora?.seq ?? 0n } },
+      orderBy: { seq: "asc" },
+      select: { criadoEm: true },
+    });
+    return {
+      org: await tx.organizacao.findUniqueOrThrow({ where: { id: sessao.organizacaoId }, select: { retencaoEventosDias: true } }),
+      membros: await tx.membro.findMany({ include: { operador: { select: { nome: true, email: true } } }, orderBy: { criadoEm: "asc" } }),
+      cabeca,
+      ancora,
+      primeiroPendente,
+      naSeqAncorada,
+    };
+  });
+  const hex = (b: Uint8Array | null | undefined) => (b ? Buffer.from(b).toString("hex") : null);
+  const situacao = situacaoAncora({
+    cabecaSeq: cabeca?.seq ?? null,
+    ancoraSeq: ancora?.seq ?? null,
+    ancoraHash: hex(ancora?.hash),
+    hashAtualNaSeqAncorada: hex(naSeqAncorada?.hash),
+    primeiroPendenteEm: primeiroPendente?.criadoEm ?? null,
+    agora: new Date(),
+  });
+  const textoAncora = ANCORA.get(situacao) ?? { rotulo: situacao, texto: "" };
 
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-      <Cabecalho titulo="Configurações" descricao="Privacidade da timeline (LGPD): por quanto tempo os eventos ficam guardados e quem pode consultá-los." />
+      <Cabecalho titulo="Configurações" descricao="Privacidade da timeline (LGPD), quem pode consultá-la e a integridade da trilha de auditoria." />
 
       <Cartao titulo="Retenção da timeline">
         <Retencao dias={org.retencaoEventosDias} />
@@ -35,6 +76,27 @@ export default async function Configuracoes() {
             </li>
           ))}
         </ul>
+      </Cartao>
+
+      <Cartao titulo="Integridade da trilha de auditoria" acao={<Selo classe={textoAncora.classe}>{textoAncora.rotulo}</Selo>}>
+        <p className="text-sm text-slate-300">{textoAncora.texto}</p>
+        <dl className="mt-3 grid gap-2 text-xs text-slate-400 sm:grid-cols-3">
+          <div>
+            <dt className="text-slate-500">Registros na cadeia</dt>
+            <dd className="text-slate-200">{cabeca ? cabeca.seq.toString() : "0"}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-500">Última âncora externa</dt>
+            <dd className="text-slate-200">{ancora ? `sequência ${ancora.seq.toString()} · ${dataHora(ancora.exportadaEm)}` : "nenhuma"}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-500">Destinos</dt>
+            <dd className="text-slate-200">{ancora ? ancora.destinos.join(", ") : "—"}</dd>
+          </div>
+        </dl>
+        <p className="mt-3 text-xs text-slate-500">
+          Cada registro leva o hash do anterior, e o coletor guarda a cabeça da cadeia fora do banco (log da plataforma e armazenamento imutável). Este cartão lê o próprio banco: a prova de que nada foi reescrito nem cortado, inclusive por quem administra o banco, é rodar <code className="text-slate-300">npm run auditoria:verificar</code> com as âncoras guardadas fora (docs/implantacao-azure.md).
+        </p>
       </Cartao>
     </main>
   );

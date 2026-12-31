@@ -24,6 +24,7 @@ model Organizacao {
   identificadoresAutorizados IdentificadorAutorizado[]
   pessoas      Pessoa[]
   auditorias   RegistroAuditoria[]
+  ancorasAuditoria AuditoriaAncora[]
   eventos      Evento[]
   constatacoes Constatacao[]
 
@@ -201,6 +202,23 @@ model RegistroAuditoria {
   @@unique([organizacaoId, seq])
   @@index([organizacaoId, alvoTipo, alvoId], map: "registro_auditoria_alvo_idx")
   @@map("registro_auditoria")
+}
+
+/// Append-only. Registro de cada exportação da cabeça da cadeia de auditoria para fora do banco
+/// (âncora externa, E1). Não é a âncora em si: serve à tela e para não exportar de novo a mesma cabeça.
+model AuditoriaAncora {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  seq           BigInt
+  hash          Bytes
+  cabecaEm      DateTime @map("cabeca_em") @db.Timestamptz(6)
+  destinos      String[]
+  exportadaEm   DateTime @default(now()) @map("exportada_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Restrict)
+
+  @@index([organizacaoId, exportadaEm(sort: Desc)], map: "auditoria_ancora_org_idx")
+  @@map("auditoria_ancora")
 }
 
 /// Append-only. Eventos de login e MFA, que acontecem antes de haver organização.
