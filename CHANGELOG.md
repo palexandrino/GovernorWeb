@@ -6,6 +6,38 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.7] - 2027-01-02 — âncora externa da trilha de auditoria
+
+### Adicionado
+- **Âncora externa da cadeia de auditoria** (mitiga a exceção E1). A cada hora, o coletor exporta para fora do banco a cabeça da cadeia (sequência e hash, nunca o conteúdo) de cada organização:
+  - linha JSON no log da plataforma (Log Analytics), em toda rodada (batimento);
+  - blob `<organização>/<sequência>-<hash>.json` num container com imutabilidade por versão (WORM), gravado pela identidade gerenciada do coletor quando a cabeça muda, depois de conferir a continuidade;
+  - arquivo JSONL local, para desenvolvimento.
+- `npm run auditoria:verificar -- --ancoras <arquivo-ou-pasta>` ou `--blob`: recalcula a cadeia fora do banco e confere contra as âncoras guardadas fora. Detecta registro alterado, log reescrito com hashes recalculados, corte do fim, âncora sobrescrita e ancoragem parada. No Azure, roda dentro do coletor (`az containerapp exec`).
+- Tela **Configurações**: cartão *Integridade da trilha de auditoria*, com registros na cadeia, última âncora externa, destinos e aviso quando há registros sem âncora há mais de 3 horas.
+- Bicep: conta de armazenamento só para a âncora (sem chave compartilhada, sem acesso público, endpoint privado, imutabilidade por versão, retenção de 365 dias por padrão, versionamento, diagnóstico e trava contra exclusão), com *Storage Blob Data Contributor* só no container e só para a identidade do coletor, e cinco alertas no Azure Monitor (batimento parado, organização sem batimento, divergência, operação inesperada no armazenamento e plano de controle, por e-mail com `GW_EMAIL_ALERTAS`). Guia do primeiro deploy e do bloqueio da política em `docs/implantacao-azure.md`.
+
+### Segurança
+- A tabela `auditoria_ancora` é append-only, com RLS (cada organização lê só as próprias) e gravada só pela função `auditoria_ancora_registrar`, que confere que a cabeça informada existe de verdade na cadeia. Ela só alimenta a tela. A função que lista as cabeças não ganhou policy nova da dona no log: percorre as organizações e lê pela mesma policy da aplicação.
+- Testes de banco reproduzem os ataques da role dona: reescrever um registro e recalcular todos os hashes, alterar o conteúdo sem mexer no hash e trocar as funções de conferência, e cortar o fim do log. O recálculo fora do banco e as âncoras denunciam os três; o coletor para de ancorar e registra divergência.
+- Cliente HTTP da âncora com host fixo validado (exceção E8, por desenho), ESLint proibindo `fetch` direto em `src/lib/ancora` e `src/lib/plataforma`, e `verificar-infra.mjs` com a regra 8 (conta, container e papel da âncora), coberta por 6 mutações novas no teste do verificador.
+- O token da identidade gerenciada saiu do módulo do Google para `src/lib/plataforma/identidade-gerenciada.ts` (mesmo código e mesma validação de host da E7).
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - o verificador confiava em funções do banco que a role dona pode trocar (um teste reproduziu o falso OK): agora a cadeia é recalculada em Node a partir das colunas brutas, com `search_path` só no `pg_catalog`, nomes qualificados e conferência de que `registro_auditoria` é tabela comum;
+  - a ancoragem podia ser suprimida em silêncio (o coletor decidia pelo que o banco dizia): agora ele exporta todas as organizações a cada rodada, confere a continuidade contra a última âncora externa (carregada do Blob na partida) e escreve um batimento no log, com alerta no Azure Monitor quando ele para; a verificação acusa registros sem âncora há mais de 3 horas e organização sem âncora;
+  - sobrescrever um blob com imutabilidade por versão cria versão nova: a leitura agora inclui todas as versões, usa a original e acusa sobrescrita ou exclusão; diagnóstico do Blob e alerta para operação inesperada no armazenamento;
+  - o Blob só recebe âncoras depois do bloqueio da política (`GW_ANCORA_BLOB_ATIVA`), porque cada versão herda a política vigente quando é criada;
+  - `auditoria_ancora_registrar` só na organização ativa, sem destino nulo e sem duplicar; a tela mostra "divergente" quando a cabeça fica antes da última âncora ou o hash nela mudou;
+  - uma falha no Blob não suprime mais a cópia no log; falha ao ler a âncora existente não vira falso alarme de adulteração; token renovado em 401;
+  - `verificar-infra.mjs`: papel conferido só pelo `roleDefinitionId`, identidade conferida pelo valor que o template de cima passa, e regras para retenção mínima, append protegido, rede, versionamento, trava, TLS, replicação, diagnóstico e alertas;
+  - saídas distintas na verificação para falha de integridade (1), uso (2) e erro de execução (3).
+- **Segunda revisão independente**, sobre as correções, também com os achados corrigidos:
+  - a cabeça vinha de uma função do banco que a dona pode congelar: agora o coletor lê os registros até o fim e confere também o hash da própria sequência ancorada; organizações já ancoradas continuam sendo conferidas mesmo se a função deixar de listá-las; alerta por organização sem batimento;
+  - só a âncora mais nova era usada, e uma âncora plantada com sequência maior vencia as legítimas: sequência e hash agora ficam no nome do blob, a listagem devolve todas as âncoras e tanto o coletor (na partida) quanto a verificação conferem todas contra a cadeia;
+  - o segundo deploy reenviaria a política já bloqueada: `GW_ANCORA_POLITICA_BLOQUEADA` tira a política do deploy depois do bloqueio;
+  - alerta do Activity Log para a política, a trava e a conta; batimento geral mesmo sem registros; mais 5 mutações no verificador de infraestrutura (33 no total).
+- Riscos residuais registrados na exceção E1 (severidade de Média para Baixa), entre eles a role do banco compartilhada entre web e coletor.
+
 ## [0.2.0-alpha.6] - 2026-12-31 — coleta automática
 
 ### Adicionado

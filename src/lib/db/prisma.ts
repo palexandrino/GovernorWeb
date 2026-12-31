@@ -11,6 +11,7 @@ import { z } from "zod";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, type Prisma } from "@/generated/prisma/client";
 import { log } from "@/lib/log";
+import { SQL_TIPO_TABELA, sqlConfigurarSessao, sqlLinhas, type LinhaAuditoria } from "@/lib/ancora/cadeia";
 
 const globalParaPrisma = globalThis as unknown as { prismaBase?: PrismaClient };
 
@@ -85,6 +86,41 @@ export async function agendarColetasVencidas(): Promise<number> {
 export async function aplicarRetencaoColetas(): Promise<number> {
   const [linha] = await base().$queryRaw<{ apagadas: number }[]>`SELECT coleta_aplicar_retencao() AS apagadas`;
   return Number(linha?.apagadas ?? 0);
+}
+
+/** Cabeça atual da cadeia de auditoria de cada organização (função do banco; ver ancora/exportar.ts). */
+export async function cabecasAuditoria(): Promise<{ organizacaoId: string; seq: bigint; hash: Uint8Array; cabecaEm: Date }[]> {
+  const linhas = await base().$queryRaw<{ organizacao_id: string; seq: bigint; hash: Uint8Array; cabeca_em: Date }[]>`
+    SELECT organizacao_id, seq, hash, cabeca_em FROM auditoria_cabecas()`;
+  return linhas.map((l) => ({ organizacaoId: l.organizacao_id, seq: BigInt(l.seq), hash: l.hash, cabecaEm: l.cabeca_em }));
+}
+
+/** Registra que a cabeça foi gravada fora do banco, no contexto da organização. O banco confere que a cabeça existe. */
+export async function registrarAncoraAuditoria(organizacaoId: string, seq: bigint, hash: Uint8Array, destinos: string[]): Promise<void> {
+  const org = z.uuid().parse(organizacaoId);
+  await base().$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.org_id', ${org}, true)`;
+    await tx.$executeRaw`SELECT auditoria_ancora_registrar(${org}::uuid, ${seq}::bigint, ${Buffer.from(hash)}::bytea, ${destinos}::text[])`;
+  });
+}
+
+/** Tipo de registro_auditoria em pg_class ('r' = tabela comum; a dona poderia trocar por uma view). */
+export async function tipoTabelaAuditoria(): Promise<string | null> {
+  const [l] = await base().$queryRaw<{ tipo: string }[]>(SQL_TIPO_TABELA);
+  return l?.tipo ?? null;
+}
+
+/**
+ * Registros brutos da trilha (para recalcular a cadeia fora do banco), em transação só leitura,
+ * com search_path só no pg_catalog: nenhuma função do schema da aplicação participa (achado C1).
+ */
+export async function lerLinhasAuditoria(organizacaoId: string, depoisDe: bigint, limite: number): Promise<LinhaAuditoria[]> {
+  const org = z.uuid().parse(organizacaoId);
+  return base().$transaction(async (tx) => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await tx.$queryRaw(sqlConfigurarSessao(org));
+    return tx.$queryRaw<LinhaAuditoria[]>(sqlLinhas(org, depoisDe, limite));
+  });
 }
 
 /** Heartbeat do coletor (issue #35): a tela mostra se há coletor vivo. */
