@@ -6,6 +6,33 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0-alpha.3] - 2026-12-31 — revisão de acesso (Fase 1c)
+
+### Adicionado
+- **Revisão de acesso (M5):** campanhas abertas por um ADMIN sobre contas privilegiadas, convidados, todas as contas de um conector ou contas habilitadas sem login há 90 dias, com prazo de até 180 dias. Documentação em `docs/revisao-acesso.md`.
+- Ao abrir, o banco congela a foto de cada conta do escopo (fonte, login, tipo, situação, MFA, último login e roles privilegiadas): é a evidência, e não muda depois.
+- Decisão **manter** ou **revogar** (com motivo) por item, até o encerramento. Encerrar torna tudo definitivo e marca o pendente como "sem decisão".
+- Revogar é recomendação: a tela mostra, depois da coleta seguinte, se a revogação foi aplicada (conta removida ou desabilitada; no escopo de privilegiadas, sem as roles da foto) ou se o acesso ainda existe.
+- Exportação da campanha em CSV para o auditor (LEITOR inclusive).
+- Telas **Revisões** e **Revisão**, com filtro por decisão.
+- Duas métricas novas no catálogo da ponte com o GRCWeb: `access.days_since_last_review` (limiar `<= 180`; ISO 27001 A.5.18, PCI DSS 7.2.4, CIS 5.1) e `access.revocations_not_applied` (limiar `= 0`; CIS 6.2). O catálogo vai a 20 métricas, na mesma versão (só acréscimo).
+- Demonstração com uma revisão de convidados encerrada e a semestral de contas privilegiadas em andamento. Prints novos (20 e 21) e os demais refeitos com o menu novo.
+
+### Segurança
+- A web não insere campanha nem itens: abrir e encerrar só pelas funções `revisao_abrir` e `revisao_encerrar` (SECURITY DEFINER, conferem ADMIN). A web só altera as colunas da decisão (grant por coluna).
+- **Ninguém revisa o próprio acesso:** o trigger recusa a decisão quando o e-mail do operador é o login ou o e-mail da conta, ou de outra conta da mesma pessoa. Decisão em nome próprio, com data carimbada pelo banco, e só com a campanha aberta.
+- RLS (FORCE) nas tabelas novas; o coletor não tem privilégio nelas.
+- Abertura, decisão, encerramento e exportação na trilha (`REVISAO_ABERTA`, `REVISAO_DECIDIDA`, `REVISAO_ENCERRADA`, `EXPORTACAO_GERADA`); o texto do motivo não vai para a trilha.
+- Ameaça T46 no modelo de ameaças.
+- **Revisão de segurança independente antes da publicação.** Não achou nada de severidade alta: decidir em nome de outro, alterar a foto, mexer em campanha encerrada, IDOR, CSRF e injeção de fórmula resistiram. Os achados foram corrigidos:
+  - O ADMIN conseguia aprovar o próprio acesso tirando o vínculo de pessoa da conta dele e pondo de volta, ou vinculando depois uma conta que estava sem pessoa na foto. Agora o trigger reconhece o operador pela identidade forte (oid do Entra, sub do Google) e pelo e-mail normalizado (espaços, maiúsculas e NFKC), e confere a pessoa pelo vínculo atual e pelo da foto. A web só muda o vínculo como ADMIN (policy restritiva no banco).
+  - Escopo de role com mais de 200 caracteres (comum no Azure RBAC) era cortado na foto e a revogação aparecia como aplicada com o acesso ainda lá. Agora a foto guarda id e escopo inteiros; acima de 30 roles, marca que cortou e só dá por aplicada sem nenhuma role privilegiada. Uma conta com muitas roles longas não impede mais a abertura da campanha.
+  - A métrica de periodicidade zerava ao abrir e encerrar uma campanha vazia. Agora só conta campanha abrangente sem item "sem decisão".
+  - A métrica de revogações contava decisões superadas e dava por aplicada a conta de um conector removido. Agora vale a decisão mais recente por conta, e conta sem coleta deixa a métrica indeterminada.
+  - Uma decisão que chegava durante o encerramento podia mudar depois dele. Agora o encerramento trava os itens.
+  - O motivo da decisão ganha o SHA-256 na trilha, para conferir que não foi trocado no banco.
+  - Removidas três policies redundantes da dona.
+
 ## [0.3.0-alpha.2] - 2026-12-31 — mudanças entre coletas e alertas por webhook (Fase 1c)
 
 ### Adicionado

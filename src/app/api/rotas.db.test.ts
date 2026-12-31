@@ -31,6 +31,10 @@ const rotaRetencao = await import("@/app/api/organizacao/retencao/route");
 const rotaAcessoTimeline = await import("@/app/api/membros/[id]/timeline/route");
 const rotaTimeline = await import("@/app/api/pessoas/[id]/timeline/route");
 const rotaTriagem = await import("@/app/api/deteccoes/[id]/triagem/route");
+const rotaRevisoes = await import("@/app/api/revisoes/route");
+const rotaDecisao = await import("@/app/api/revisoes/[id]/itens/[itemId]/route");
+const rotaEncerrar = await import("@/app/api/revisoes/[id]/encerrar/route");
+const rotaExportarRevisao = await import("@/app/api/revisoes/[id]/exportar/route");
 
 const urlApp = process.env.DATABASE_URL;
 const urlDona = process.env.DATABASE_URL_MIGRATE;
@@ -46,6 +50,7 @@ let adminB: string;
 let pessoa: string;
 let conta: string;
 let conectorBaseId: string;
+let emailAna: string;
 
 async function operador(nome: string): Promise<string> {
   return (await app.query("SELECT operador_registrar_login('ENTRA', $1, $2, $3) AS id", [randomUUID(), `${randomUUID().slice(0, 6)}@exemplo.test`, nome])).rows[0].id;
@@ -84,6 +89,7 @@ beforeAll(async () => {
   const conectorBase = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) =>
     (await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Base", identificadorExterno: tenantBase } })).id,
   );
+  emailAna = `ana-${sufixo}@exemplo.test`;
   // Pessoa e conta vêm da coleta: gravadas com a role do coletor (issue #52).
   [pessoa, conta] = await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
     const c = { id: conectorBase };
@@ -436,5 +442,72 @@ describe("triagem de detecção (M12)", () => {
     expect([403, 404]).toContain((await rotaTriagem.POST(pedido("POST", { estado: "RECONHECIDA" }), ctx(id))).status);
     const d = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.deteccao.findUniqueOrThrow({ where: { id }, select: { estado: true } }));
     expect(d.estado).toBe("ABERTA");
+  });
+});
+
+describe("revisão de acesso (M5)", () => {
+  const ctxItem = (id: string, itemId: string) => ({ params: Promise.resolve({ id, itemId }) }) as never;
+
+  it("abre, decide, exporta e encerra, com trilha; ninguém revisa o próprio acesso", async () => {
+    // Operador cuja conta no tenant é a revisada (mesmo e-mail).
+    const anaOperador = (await app.query("SELECT operador_registrar_login('ENTRA', $1, $2, 'Ana Operadora') AS id", [randomUUID(), emailAna])).rows[0].id as string;
+    await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN')", [org, anaOperador]);
+
+    logar(leitor, org, "LEITOR");
+    expect((await rotaRevisoes.POST(pedido("POST", { nome: "Semestral", escopo: "CONECTOR", conectorId: conectorBaseId, prazoDias: 7 }))).status).toBe(403);
+    logar(admin, org, "ADMIN");
+    expect((await rotaRevisoes.POST(pedido("POST", { nome: "Semestral", escopo: "CONECTOR", prazoDias: 7 }))).status).toBe(400);
+    expect((await rotaRevisoes.POST(pedido("POST", { nome: "Semestral", escopo: "CONECTOR", conectorId: conectorBaseId, prazoDias: 0 }))).status).toBe(400);
+    const antes = await contarAuditoria("REVISAO_ABERTA");
+    const aberta = await rotaRevisoes.POST(pedido("POST", { nome: "Semestral", escopo: "CONECTOR", conectorId: conectorBaseId, prazoDias: 7 }));
+    expect(aberta.status).toBe(201);
+    const { id, itens } = (await aberta.json()) as { id: string; itens: number };
+    expect(itens).toBeGreaterThanOrEqual(1);
+    expect(await contarAuditoria("REVISAO_ABERTA")).toBe(antes + 1);
+    const itemAna = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => (await tx.revisaoItem.findFirstOrThrow({ where: { revisaoId: id, contaLogin: emailAna }, select: { id: true } })).id);
+
+    logar(anaOperador, org, "ADMIN");
+    const propria = await rotaDecisao.POST(pedido("POST", { decisao: "MANTER" }), ctxItem(id, itemAna));
+    expect(propria.status).toBe(403);
+    expect(((await propria.json()) as { erro: string }).erro).toMatch(/Ninguém revisa o próprio acesso/);
+
+    logar(admin, org, "ADMIN");
+    expect((await rotaDecisao.POST(pedido("POST", { decisao: "REVOGAR" }), ctxItem(id, itemAna))).status).toBe(400);
+    expect((await rotaDecisao.POST(pedido("POST", { decisao: "REVOGAR", justificativa: "=HYPERLINK(\"https://x.example\") saiu" }), ctxItem(id, itemAna))).status).toBe(200);
+    logar(adminB, orgB, "ADMIN");
+    expect((await rotaDecisao.POST(pedido("POST", { decisao: "MANTER" }), ctxItem(id, itemAna))).status).toBe(404);
+
+    // Exportação: auditor (LEITOR) baixa; sem Sec-Fetch-Site do próprio site, recusa; fórmula vira texto.
+    logar(leitor, org, "LEITOR");
+    const pedidoGet = (cab: Record<string, string>) => new Request(`${ORIGEM}/api/revisoes/${id}/exportar`, { headers: cab });
+    expect((await rotaExportarRevisao.GET(pedidoGet({}), ctx(id))).status).toBe(403);
+    const csv = await rotaExportarRevisao.GET(pedidoGet({ "sec-fetch-site": "same-origin" }), ctx(id));
+    expect(csv.status).toBe(200);
+    const texto = await csv.text();
+    expect(texto).toContain(emailAna);
+    expect(texto).toContain("'=HYPERLINK");
+    expect(texto).not.toMatch(/,=HYPERLINK/);
+
+    logar(admin, org, "ADMIN");
+    const encerrar = await rotaEncerrar.POST(pedido("POST"), ctx(id));
+    expect(encerrar.status).toBe(200);
+    expect((await rotaEncerrar.POST(pedido("POST"), ctx(id))).status).toBe(409);
+    expect((await rotaDecisao.POST(pedido("POST", { decisao: "MANTER" }), ctxItem(id, itemAna))).status).toBe(409);
+    const ultimo = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) =>
+      tx.registroAuditoria.findFirst({ where: { acao: "REVISAO_DECIDIDA" }, orderBy: { seq: "desc" }, select: { detalhes: true } }),
+    );
+    expect(ultimo?.detalhes).toMatchObject({ revisaoId: id, de: "PENDENTE", para: "REVOGAR", comJustificativa: true });
+    expect((ultimo?.detalhes as { justificativaSha256: string }).justificativaSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(await contarAuditoria("REVISAO_ENCERRADA")).toBeGreaterThanOrEqual(1);
+
+    // Métricas: a revogação conta como não aplicada até a coleta mostrar a conta desabilitada.
+    const { indicadoresRevisao } = await import("@/lib/revisao/consulta");
+    const antesColeta = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => indicadoresRevisao(tx));
+    expect(antesColeta.naoAplicadas).toBe(1);
+    expect(antesColeta.ultimaConcluidaEm).toBeInstanceOf(Date);
+    await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conta.update({ where: { id: conta }, data: { habilitada: false } })));
+    const depoisColeta = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => indicadoresRevisao(tx));
+    expect(depoisColeta.naoAplicadas).toBe(0);
+    await comoColetor(() => comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conta.update({ where: { id: conta }, data: { habilitada: true } })));
   });
 });

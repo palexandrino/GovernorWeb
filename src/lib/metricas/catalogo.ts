@@ -250,6 +250,32 @@ export const CATALOGO: readonly DefinicaoMetrica[] = [
     ],
   },
   {
+    codigo: "access.days_since_last_review",
+    titulo: "Dias desde a última revisão de acesso concluída",
+    descricao: "Dias desde o encerramento da revisão de acesso abrangente mais recente: escopo de contas privilegiadas ou de um conector inteiro, sem nenhum item sem decisão. Indeterminado enquanto nenhuma revisão assim foi encerrada. O limiar sugerido é o semestre do PCI DSS 7.2.4; ajuste ao ciclo da sua política.",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: { operador: "<=", valor: 180 },
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.5.18" },
+      { norma: "PCI DSS v4.0.1", item: "7.2.4" },
+      { norma: "CIS Controls v8.1", item: "5.1" },
+    ],
+  },
+  {
+    codigo: "access.revocations_not_applied",
+    titulo: "Revogações decididas e ainda não aplicadas",
+    descricao: "Itens de revisão de acesso decididos como revogar cujo acesso a coleta mais recente ainda mostra (conta habilitada e, no escopo de privilegiadas, com alguma das roles revisadas). Vale a decisão mais recente de cada conta. O GovernorWeb não revoga: o número mostra se o processo do cliente executou a decisão. Indeterminado quando a conta revogada já não tem coleta (conector removido).",
+    unidade: "contagem",
+    direcao: "menor_melhor",
+    limiarSugerido: { operador: "=", valor: 0 },
+    referencias: [
+      { norma: "ISO/IEC 27001:2022", item: "A.5.18" },
+      { norma: "PCI DSS v4.0.1", item: "7.2.4" },
+      { norma: "CIS Controls v8.1", item: "6.2" },
+    ],
+  },
+  {
     codigo: "platform.collection_coverage",
     titulo: "Cobertura de coleta",
     descricao: "Percentual de conectores ativos (os desativados ficam fora; os nunca coletados contam) com coleta concluída nas últimas 26 horas. Abaixo de 100%, as outras métricas podem estar desatualizadas para parte do ambiente.",

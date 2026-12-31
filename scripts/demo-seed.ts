@@ -290,7 +290,7 @@ async function main() {
       });
     }
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.2')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.3')`;
     return p;
   }, { timeoutMs: 120_000 }));
 
@@ -336,6 +336,42 @@ async function main() {
     const rajada = await tx.deteccao.findFirst({ where: { regra: "RAJADA_MFA" }, select: { id: true } });
     if (rajada) await tx.deteccao.update({ where: { id: rajada.id }, data: { estado: "RECONHECIDA", triadaPor: op, notaTriagem: "Gustavo confirmou que não aprovou; senha trocada e sessões revogadas." } });
   });
+  // Web: revisões de acesso. A de convidados (encerrada) e a semestral de contas privilegiadas (em
+  // andamento). A Ana não decide a própria conta: o banco recusa (segregação de funções).
+  const decidir = async (tx: Parameters<Parameters<typeof comOrganizacao>[1]>[0], revisaoId: string, loginParcial: string, decisao: "MANTER" | "REVOGAR", justificativa: string | null, conectorNome?: string) => {
+    // Todas as contas da pessoa no escopo (Entra, Google, DevOps), uma decisão por item.
+    for (const item of await tx.revisaoItem.findMany({ where: { revisaoId, contaLogin: { startsWith: loginParcial }, ...(conectorNome ? { conectorNome } : {}) }, select: { id: true } })) {
+      await tx.revisaoItem.update({ where: { id: item.id }, data: { decisao, justificativa, decididaPor: op } });
+    }
+  };
+  const revisoes = await comOrganizacao(ctx, async (tx) => {
+    const [{ id: convidados } = { id: "" }] = await tx.$queryRaw<{ id: string }[]>`SELECT revisao_abrir('Convidados externos (4º trimestre)', 'CONVIDADOS', NULL, now() + interval '15 days') AS id`;
+    await decidir(tx, convidados, "contato_parceira", "REVOGAR", "Contrato com a parceira terminou em novembro; remover o convidado do tenant.");
+    await tx.$queryRaw`SELECT revisao_encerrar(${convidados}::uuid)`;
+    const [{ id: admins } = { id: "" }] = await tx.$queryRaw<{ id: string }[]>`SELECT revisao_abrir('Revisão semestral de contas privilegiadas (1º sem. 2027)', 'PRIVILEGIADAS', NULL, now() + interval '14 days') AS id`;
+    await decidir(tx, admins, "gustavo.pires", "MANTER", null);
+    await decidir(tx, admins, "bruno.lima", "REVOGAR", "Analista de infraestrutura não precisa de User Administrator; atender pelos pedidos de acesso.");
+    await decidir(tx, admins, "eduardo.nunes", "REVOGAR", "Application Administrator foi temporário para a migração do ERP, já concluída.", "Tenant Empresa Demo");
+    return { convidados, admins };
+  }, { timeoutMs: 30_000 });
+  // Dona (só na demonstração): a revisão de convidados aconteceu há dois meses.
+  const donaDemo = new Client({ connectionString: process.env.DATABASE_URL_MIGRATE });
+  await donaDemo.connect();
+  try {
+    await donaDemo.query("BEGIN");
+    await donaDemo.query("SELECT set_config('app.org_id', $1, true)", [org]);
+    await donaDemo.query("ALTER TABLE revisao_item DISABLE TRIGGER USER");
+    await donaDemo.query("UPDATE revisao_acesso SET criada_em = now() - interval '75 days', prazo_em = now() - interval '60 days', encerrada_em = now() - interval '61 days' WHERE id = $1", [revisoes.convidados]);
+    await donaDemo.query("UPDATE revisao_item SET decidida_em = now() - interval '66 days' WHERE revisao_id = $1 AND decidida_em IS NOT NULL", [revisoes.convidados]);
+    await donaDemo.query("UPDATE revisao_acesso SET criada_em = now() - interval '3 days' WHERE id = $1", [revisoes.admins]);
+    await donaDemo.query("ALTER TABLE revisao_item ENABLE TRIGGER USER");
+    await donaDemo.query("COMMIT");
+  } finally {
+    await donaDemo.end();
+  }
+  // Coletor: a coleta seguinte já não traz o Application Administrator do Eduardo (revogação aplicada);
+  // o User Administrator do Bruno continua lá (acesso ainda existe).
+  await comoColetor(() => comOrganizacao(ctx, (tx) => tx.papelAtribuido.deleteMany({ where: { papelNome: "Application Administrator" } })));
   // Coletor: estado e última coleta de cada conector.
   await comoColetor(() => comOrganizacao(ctx, async (tx) => {
     for (const [id, em] of estadoConector) await tx.conector.update({ where: { id }, data: { estado: "ATIVO", ultimaColetaEm: em } });

@@ -65,6 +65,8 @@ Definição de cada métrica: código, título, descrição, unidade, direção 
 | `threats.high_severity_detections_30d` | contagem | — | ISO A.8.16 · CIS 13.1 |
 | `identity.high_risk_people` | contagem | — | ISO A.8.2 · A.8.16 |
 | `identity.privileged_role_grants_30d` | contagem | — | ISO A.8.2 · CIS 5.4 · PCI 7.2.2 |
+| `access.days_since_last_review` | contagem (dias) | <= 180 | ISO A.5.18 · PCI 7.2.4 · CIS 5.1 |
+| `access.revocations_not_applied` | contagem | = 0 | ISO A.5.18 · PCI 7.2.4 · CIS 6.2 |
 | `platform.collection_coverage` | percentual | ≥ 100 | ISO A.8.16 · PCI 10.7.2 |
 | `platform.audit_chain_integrity` | booleano (1/0) | = 1 | ISO A.8.15 · PCI 10.3.4 |
 
