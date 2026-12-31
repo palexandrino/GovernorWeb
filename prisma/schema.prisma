@@ -25,6 +25,7 @@ model Organizacao {
   pessoas      Pessoa[]
   auditorias   RegistroAuditoria[]
   ancorasAuditoria AuditoriaAncora[]
+  tokensApi    TokenApi[]
   eventos      Evento[]
   constatacoes Constatacao[]
 
@@ -45,6 +46,8 @@ model Operador {
   membros    Membro[]
   auditorias RegistroAuditoria[]
   eventos    EventoSeguranca[]
+  tokensCriados   TokenApi[] @relation("TokensCriados")
+  tokensRevogados TokenApi[] @relation("TokensRevogados")
 
   @@unique([provedor, sujeitoExterno])
   @@map("operador")
@@ -202,6 +205,30 @@ model RegistroAuditoria {
   @@unique([organizacaoId, seq])
   @@index([organizacaoId, alvoTipo, alvoId], map: "registro_auditoria_alvo_idx")
   @@map("registro_auditoria")
+}
+
+/// Token de API só leitura para a ponte com o GRCWeb (M9). A coluna `hash` (SHA-256 do token) fica
+/// fora do modelo de propósito: a aplicação não tem SELECT nela (grant por coluna) e grava só por SQL
+/// parametrizado na criação. O valor do token aparece uma vez, na tela de criação.
+model TokenApi {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizacaoId String    @map("organizacao_id") @db.Uuid
+  nome          String
+  prefixo       String    @unique
+  escopo        String    @default("metricas:ler")
+  criadoPor     String    @map("criado_por") @db.Uuid
+  criadoEm      DateTime  @default(now()) @map("criado_em") @db.Timestamptz(6)
+  expiraEm      DateTime  @map("expira_em") @db.Timestamptz(6)
+  revogadoEm    DateTime? @map("revogado_em") @db.Timestamptz(6)
+  revogadoPor   String?   @map("revogado_por") @db.Uuid
+  ultimoUsoEm   DateTime? @map("ultimo_uso_em") @db.Timestamptz(6)
+
+  organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Restrict)
+  criador     Operador    @relation("TokensCriados", fields: [criadoPor], references: [id], onDelete: Restrict)
+  revogador   Operador?   @relation("TokensRevogados", fields: [revogadoPor], references: [id], onDelete: Restrict)
+
+  @@index([organizacaoId, criadoEm(sort: Desc)], map: "token_api_org_idx")
+  @@map("token_api")
 }
 
 /// Append-only. Registro de cada exportação da cabeça da cadeia de auditoria para fora do banco

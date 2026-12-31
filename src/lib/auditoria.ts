@@ -30,6 +30,9 @@ export const ACOES_AUDITORIA = [
   "RETENCAO_ALTERADA",
   "TIMELINE_CONSULTADA",
   "EXPORTACAO_GERADA",
+  "TOKEN_API_CRIADO",
+  "TOKEN_API_REVOGADO",
+  "METRICAS_CONSULTADAS",
 ] as const;
 
 const esquemaRegistro = z.object({

@@ -7,7 +7,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 
-const PUBLICAS = [/^\/login\/?$/, /^\/api\/auth\//];
+// /api/v1: API de métricas para o GRCWeb, autenticada por token de API na própria rota (sem sessão).
+const PUBLICAS = [/^\/login\/?$/, /^\/api\/auth\//, /^\/api\/v1\//];
 // Etapas intermediárias do login: exigem sessão, mas não MFA nem organização.
 const ETAPA_MFA = [/^\/mfa\/?$/, /^\/api\/mfa\//];
 const ETAPA_ORGANIZACAO = [/^\/organizacao\/?$/];

@@ -6,6 +6,27 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.8] - 2027-01-02 — ponte com o GRCWeb (antecipação da Fase 2)
+
+### Adicionado
+- **Catálogo versionado de métricas** `gw-metricas-v1` (M9): 14 métricas de identidade, aplicativos, devices, postura e operação, cada uma com unidade, direção, limiar sugerido e referências a ISO/IEC 27001:2022, PCI DSS v4.0.1, CIS Controls v8.1 e LGPD. As que vêm de constatação usam a mesma regra da tela de postura.
+- **API só leitura** `GET /api/v1/metricas` e `GET /api/v1/metricas/catalogo`, autenticada por token de API da organização. Cada métrica traz valor, data do dado mais antigo usado, escopo (organização e conectores), detalhe agregado e hash SHA-256 do snapshot. Contrato em `docs/api-metricas.md`.
+- **Tokens de API** em *Configurações → Integração com o GRCWeb*: criação por ADMIN com MFA (valor mostrado uma vez), validade de 30 a 365 dias, revogação, último uso e situação na lista.
+- Na versão do roadmap, a v0.3 continua reservada à Fase 1c; por isso esta antecipação sai como pré-versão da 0.2.
+
+### Segurança
+- O banco guarda só o SHA-256 do token, e a role da aplicação não tem SELECT na coluna. Só ADMIN cria (em nome próprio) e revoga (definitivo, por trigger). A função `token_api_resolver` só aceita token não revogado, não vencido e cujo criador continua ADMIN da organização; a organização vem do token, nunca da requisição.
+- Só agregados saem pela API: nenhum nome, e-mail ou identificador de pessoa (LGPD, minimização). Teste confere que a resposta não carrega dado de pessoa.
+- No máximo 10 tokens ativos por organização, resposta 401 genérica, `Cache-Control: no-store` e cada consulta de métricas na trilha de auditoria (`METRICAS_CONSULTADAS`). Modelo de ameaças: T42.
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - a tela de configurações quebrava para todos quando o criador de um token saía da organização;
+  - token de quem perdeu o papel de ADMIN só ficava suspenso e voltava a valer se a pessoa voltasse: agora o banco revoga de vez (trigger em `membro`);
+  - o limite era pelo prefixo, que quem ataca escolhe: agora há um orçamento global de tokens recusados antes do banco e limite de 30 consultas por hora por token resolvido, sem chaves ilimitadas em memória;
+  - métricas de MFA davam zero (conforme) quando o MFA dos administradores era desconhecido ou não havia coleta: campo novo `indeterminado`, com a contagem de desconhecidos no detalhe;
+  - percentuais arredondados para baixo, conectores desativados fora da cobertura, descrições de privilégio corrigidas (atribuição por grupo, PIM) e referências fracas retiradas do catálogo (CIS 5.4, PCI 8.6.3, CIS 8.2);
+  - segunda passada: trocar o operador da linha de membro também revoga (com registro na trilha), o disjuntor global não conta pedidos malformados e lembra tokens válidos por 48 horas (ruído de scanner não derruba a integração), percentuais calculados em inteiros (sem erro de ponto flutuante) e contas do Azure DevOps fora dos "MFA desconhecido";
+  - lock na criação de token, revogação simultânea responde 404, `Bearer` sem diferenciar maiúsculas, `error="invalid_token"`, teste que exige token em toda rota de `/api/v1` e comentário do contexto por token corrigido (a garantia de "só agregados" é do código, não de policy).
+
 ## [0.2.0-alpha.7] - 2027-01-02 — âncora externa da trilha de auditoria
 
 ### Adicionado
