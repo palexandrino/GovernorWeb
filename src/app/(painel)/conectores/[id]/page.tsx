@@ -30,7 +30,7 @@ export default async function HistoricoConector({ params, searchParams }: PagePr
         orderBy: { criadaEm: "desc" },
         skip: (pagina - 1) * POR_PAGINA,
         take: POR_PAGINA,
-        select: { id: true, estado: true, modo: true, criadaEm: true, concluidaEm: true, erro: true, resumo: true },
+        select: { id: true, estado: true, modo: true, origem: true, criadaEm: true, concluidaEm: true, erro: true, resumo: true },
       }),
       tx.coleta.count({ where: { conectorId: conector.id } }),
       tx.coleta.findFirst({ where: { conectorId: conector.id, estado: "CONCLUIDA", modo: "COMPLETA" }, orderBy: { concluidaEm: "desc" }, select: { concluidaEm: true } }),

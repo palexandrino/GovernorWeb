@@ -225,8 +225,8 @@ async function main() {
     await unificarPessoas(tx, org);
     await derivarPapeisViaGruposEntra(tx, org, agora);
     const postura = await recalcularPostura(tx, org, agora);
-    const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; resumo?: object; erro?: string }) =>
-      tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: extra.estado ?? "CONCLUIDA", modo: extra.modo ?? "COMPLETA", criadaEm, iniciadaEm: criadaEm, concluidaEm: criadaEm, resumo: extra.resumo ?? {}, erro: extra.erro ?? null } });
+    const coleta = (c: string, criadaEm: Date, extra: { estado?: string; modo?: string; origem?: string; resumo?: object; erro?: string }) =>
+      tx.coleta.create({ data: { organizacaoId: org, conectorId: c, solicitadaPor: op, estado: extra.estado ?? "CONCLUIDA", modo: extra.modo ?? "COMPLETA", origem: extra.origem ?? "MANUAL", criadaEm, iniciadaEm: criadaEm, concluidaEm: criadaEm, resumo: extra.resumo ?? {}, erro: extra.erro ?? null } });
 
     // Microsoft: histórico com uma falha antiga, um teste de acesso e a coleta de 1 hora atrás (em dia).
     const nMs = snapMs.contas.length;
@@ -234,8 +234,11 @@ async function main() {
     await coleta(ms.id, horas(50), { estado: "FALHOU", erro: "Graph: sem permissão para ler usuários (403). Confira o consentimento do administrador do tenant." });
     await coleta(ms.id, horas(49), { modo: "TESTE", resumo: { teste: true, verificado: "token obtido e leitura de usuários permitida no tenant", duracaoSegundos: 2 } });
     await coleta(ms.id, horas(26), { resumo: { contas: nMs, eventosNovos: 2, constatacoesAbertas: postura.abertas, duracaoSegundos: 19 } });
-    await coleta(ms.id, horas(1), { resumo: { contas: nMs, eventosNovos: 3, constatacoesAbertas: postura.abertas, duracaoSegundos: 12, avisos: "roles elegíveis (PIM): sem permissão ou licença no tenant" } });
-    await tx.conector.update({ where: { id: ms.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(1) } });
+    // Coletas automáticas a cada 6 horas desde ontem (agendamento salvo pela Ana).
+    await coleta(ms.id, horas(13), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 4, constatacoesAbertas: postura.abertas, duracaoSegundos: 14 } });
+    await coleta(ms.id, horas(7), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 1, constatacoesAbertas: postura.abertas, duracaoSegundos: 11 } });
+    await coleta(ms.id, horas(1), { origem: "AGENDADA", resumo: { contas: nMs, eventosNovos: 3, constatacoesAbertas: postura.abertas, duracaoSegundos: 12, avisos: "roles elegíveis (PIM): sem permissão ou licença no tenant" } });
+    await tx.conector.update({ where: { id: ms.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(1), agendamentoHoras: 6, agendadoPor: op, agendadoEm: horas(30) } });
 
     // Google: última coleta há 30 horas, para mostrar o alerta de lacuna ("Atenção").
     await coleta(gg.id, horas(54), { resumo: { contas: snapGg.contas.length, eventosNovos: snapGg.eventos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 9 } });
@@ -244,7 +247,7 @@ async function main() {
 
     // Azure DevOps: coleta de 2 horas atrás.
     await coleta(dv.id, horas(2), { resumo: { contas: snapDv.contas.length, grupos: snapDv.grupos.length, constatacoesAbertas: postura.abertas, duracaoSegundos: 6 } });
-    await tx.conector.update({ where: { id: dv.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(2) } });
+    await tx.conector.update({ where: { id: dv.id }, data: { estado: "ATIVO", ultimaColetaEm: horas(2), agendamentoHoras: 24, agendadoPor: op, agendadoEm: horas(48) } });
 
     // Coletor de demonstração "vivo" (heartbeat recente).
     await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.2.0-alpha.2')`;

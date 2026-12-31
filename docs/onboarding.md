@@ -172,7 +172,7 @@ Entre como **Admin** e vá em **Conectores > Novo conector**.
 | 403 em uma parte | Permissão faltando ou sem licença (P1, P2, Intune): vira aviso, o resto segue |
 | `unauthorized_client` (Google) | Unique ID ou escopos errados na delegação, ou a propagação ainda não terminou (pode levar alguns minutos) |
 
-3. Rode **Coletar agora** e acompanhe no histórico do conector. A coleta deve terminar como **CONCLUIDA**, com contagens no resumo e eventuais avisos.
+3. Rode **Coletar agora** e acompanhe no histórico do conector. A coleta deve terminar como **CONCLUIDA**, com contagens no resumo e eventuais avisos. Depois, escolha a **Coleta automática** do conector (diária, por exemplo): as próximas saem sozinhas, em seu nome, e aparecem como *Agendada* no histórico.
 
 ## 5. Conferir o resultado (roteiro do teste #33)
 

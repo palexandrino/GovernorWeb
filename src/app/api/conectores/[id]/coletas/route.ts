@@ -25,7 +25,7 @@ export async function POST(req: Request, { params }: RouteContext<"/api/conector
       const conector = await tx.conector.findUnique({ where: { id: id.data }, select: { id: true, estado: true } });
       if (!conector) return null;
       const criada = await tx.coleta.create({
-        data: { organizacaoId: acesso.sessao.organizacaoId, conectorId: conector.id, solicitadaPor: acesso.sessao.operadorId, modo: corpo.dados.modo },
+        data: { organizacaoId: acesso.sessao.organizacaoId, conectorId: conector.id, solicitadaPor: acesso.sessao.operadorId, modo: corpo.dados.modo, origem: "MANUAL" },
         select: { id: true },
       });
       await registrarAuditoria(tx, {

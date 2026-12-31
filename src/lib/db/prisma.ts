@@ -75,6 +75,18 @@ export async function reivindicarColeta(): Promise<{ coletaId: string; organizac
   return { coletaId: l.coleta_id, organizacaoId: l.organizacao_id, conectorId: l.conector_id, operadorId: l.operador_id, tentativa: l.tentativa };
 }
 
+/** Cria as coletas agendadas que venceram (chamado pelo coletor). Devolve quantas criou. */
+export async function agendarColetasVencidas(): Promise<number> {
+  const [linha] = await base().$queryRaw<{ criadas: number }[]>`SELECT coleta_agendar_vencidas() AS criadas`;
+  return Number(linha?.criadas ?? 0);
+}
+
+/** Apaga coletas encerradas há mais de 180 dias (chamado pelo coletor junto com a retenção). */
+export async function aplicarRetencaoColetas(): Promise<number> {
+  const [linha] = await base().$queryRaw<{ apagadas: number }[]>`SELECT coleta_aplicar_retencao() AS apagadas`;
+  return Number(linha?.apagadas ?? 0);
+}
+
 /** Heartbeat do coletor (issue #35): a tela mostra se há coletor vivo. */
 export async function registrarHeartbeat(instancia: string, versao: string): Promise<void> {
   await base().$executeRaw`SELECT coletor_heartbeat(${instancia}, ${versao})`;

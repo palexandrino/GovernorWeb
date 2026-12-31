@@ -7,25 +7,34 @@ import { avaliarLacuna, estadoColetor } from "@/lib/coleta/operacao";
 import ListaColetas from "./ListaColetas";
 import NovoConector from "./NovoConector";
 import AcoesConector from "./AcoesConector";
+import AgendamentoConector from "./AgendamentoConector";
+import { proximaColetaAgendada, ROTULO_INTERVALO, type IntervaloAgendamento } from "@/lib/coleta/agendamento";
 
 export const metadata: Metadata = { title: "Conectores · GovernorWeb" };
 
 export default async function Conectores() {
   const sessao = await exigirSessao();
   const admin = sessao.papel === "ADMIN";
-  const { conectores, concluidas, sinal } = await comOrganizacao(sessao, async (tx) => ({
+  const { conectores, concluidas, sinal, criadas, admins } = await comOrganizacao(sessao, async (tx) => ({
     conectores: await tx.conector.findMany({
       orderBy: { criadoEm: "asc" },
       include: {
         _count: { select: { contas: { where: { removidaEm: null } } } },
-        coletas: { orderBy: { criadaEm: "desc" }, take: 5, select: { id: true, estado: true, modo: true, criadaEm: true, concluidaEm: true, erro: true, resumo: true } },
+        coletas: { orderBy: { criadaEm: "desc" }, take: 5, select: { id: true, estado: true, modo: true, origem: true, criadaEm: true, concluidaEm: true, erro: true, resumo: true } },
       },
     }),
+    // Base da próxima coleta agendada: a última completa criada (manual ou agendada, com ou sem sucesso).
+    criadas: await tx.coleta.groupBy({ by: ["conectorId"], where: { modo: "COMPLETA" }, _max: { criadaEm: true } }),
+    // Quem agendou ainda é ADMIN? Se não, o agendamento fica suspenso (a função do banco confere o mesmo).
+    // Filtro pela organização: a policy de membro também devolve as associações do operador em outras.
+    admins: await tx.membro.findMany({ where: { papel: "ADMIN", organizacaoId: sessao.organizacaoId }, select: { operadorId: true } }),
     concluidas: await tx.coleta.groupBy({ by: ["conectorId"], where: { estado: "CONCLUIDA", modo: "COMPLETA" }, _max: { concluidaEm: true } }),
     sinal: await tx.coletorInstancia.aggregate({ _max: { vistoEm: true } }),
   }));
   const agora = new Date();
   const ultimaPorConector = new Map(concluidas.map((g) => [g.conectorId, g._max.concluidaEm]));
+  const ultimaCriadaPorConector = new Map(criadas.map((g) => [g.conectorId, g._max.criadaEm]));
+  const operadoresAdmin = new Set(admins.map((m) => m.operadorId));
   // Só o identificador público do app (aparece na tela de consentimento da Microsoft).
   const clientIdMs = process.env.GW_MS_CLIENT_ID ?? "";
 
@@ -70,6 +79,16 @@ export default async function Conectores() {
                   {c.tipo === "GOOGLE" ? <p className="text-slate-400">Admin delegado: <span className="text-slate-200">{String((c.configuracao as { adminDelegado?: string }).adminDelegado ?? "—")}</span></p> : null}
                   <p className="text-slate-400">Contas ativas na base: <span className="text-slate-200">{c._count.contas}</span></p>
                   <p className="text-slate-400">Última coleta: <span className="text-slate-200">{dataHora(c.ultimaColetaEm)}</span></p>
+                  {admin ? (
+                    <AgendamentoConector id={c.id} atual={c.agendamentoHoras} />
+                  ) : (
+                    <p className="text-slate-400">Coleta automática: <span className="text-slate-200">{c.agendamentoHoras ? ROTULO_INTERVALO[c.agendamentoHoras as IntervaloAgendamento] : "Manual"}</span></p>
+                  )}
+                  {c.agendamentoHoras && c.agendadoPor && !operadoresAdmin.has(c.agendadoPor) ? (
+                    <p className="text-amber-300/90">Agendamento suspenso: quem agendou não é mais ADMIN.{admin ? " Salve de novo para assumir." : " Peça a um ADMIN para salvar de novo."}</p>
+                  ) : c.agendamentoHoras ? (
+                    <p className="text-slate-400">Próxima coleta prevista: <span className="text-slate-200">{dataHora(proximaColetaAgendada(c.agendamentoHoras, ultimaCriadaPorConector.get(c.id) ?? null, agora))}</span></p>
+                  ) : null}
                   {lacuna.nivel !== "OK" ? <p className="text-amber-300/90">{lacuna.mensagem}</p> : null}
                   {/* Detalhe do erro só para ADMIN (pode citar tenant ou permissão). */}
                   {admin && c.ultimoErro ? <p className="text-red-300">{c.ultimoErro}</p> : null}
