@@ -23,6 +23,8 @@ import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
 import { derivarPapeisViaGruposEntra } from "@/lib/identidade/devops-entra";
 import { recalcularPostura } from "@/lib/postura/avaliar";
+import { registrarDeteccoes } from "@/lib/deteccao/gravar";
+import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
 import type { Snapshot } from "./tipos";
 
 export interface Coleta {
@@ -242,11 +244,14 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
         // De novo na gravação: a autorização pode ter sido revogada durante a leitura da fonte.
         await exigirAutorizacaoTx(tx, coleta.organizacaoId, conector, true);
         const agora = deps.agora();
-        const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora);
+        const paraDeteccao: { eventos?: EventoParaDeteccao[] } = {};
+        const gravado = await persistirSnapshot(tx, coleta.organizacaoId, coleta.conectorId, snapshot, agora, paraDeteccao);
         const { conflitos, ...unificacao } = await unificarPessoas(tx, coleta.organizacaoId);
         // Depende do DevOps e do Entra juntos: roda depois da coleta de qualquer um dos dois.
         await derivarPapeisViaGruposEntra(tx, coleta.organizacaoId, agora);
         const postura = await recalcularPostura(tx, coleta.organizacaoId, agora, new Set(conflitos));
+        // Detecções (M12) sobre os eventos desta coleta, em memória (o coletor não lê a timeline).
+        const deteccoes = await registrarDeteccoes(tx, coleta.organizacaoId, paraDeteccao.eventos ?? []);
         const [{ apagados } = { apagados: 0n }] = await tx.$queryRaw<{ apagados: bigint }[]>`SELECT evento_aplicar_retencao() AS apagados`;
         const resumo = {
           ...gravado,
@@ -254,6 +259,7 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           conflitosUnificacao: conflitos.length,
           constatacoesAbertas: postura.abertas,
           constatacoesResolvidas: postura.resolvidas,
+          deteccoesNovas: deteccoes.novas,
           eventosExpirados: Number(apagados),
           duracaoSegundos: Math.round((Date.now() - inicio) / 1000),
           avisos: snapshot.avisos.slice(0, 10).join("; ").slice(0, 1000),
@@ -266,7 +272,7 @@ export async function executarColeta(coleta: Coleta, deps: Dependencias = padrao
           acao: "COLETA_CONCLUIDA",
           alvoTipo: "conector",
           alvoId: coleta.conectorId,
-          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas, origem, coletaId: coleta.coletaId },
+          detalhes: { contas: gravado.contas, eventosNovos: gravado.eventosNovos, constatacoes: postura.abertas, deteccoes: deteccoes.novas, origem, coletaId: coleta.coletaId },
         });
       },
       { timeoutMs: 300_000 },

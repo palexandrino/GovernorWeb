@@ -15,6 +15,11 @@ import { Cartao, Selo, SeloMfa, SeloSeveridade, Vazio, data, dataHora, ROTULO_CO
 import DesvincularConta from "./DesvincularConta";
 import TabelaDispositivos from "@/components/TabelaDispositivos";
 import { cursorDe, lerFiltroTimeline, paramsDoFiltro, resumoFiltro, whereTimeline } from "@/lib/identidade/filtro-timeline";
+import { calcularRiscos } from "@/lib/risco/calcular";
+import { JANELA_DETECCOES_DIAS, RISCO_ZERO } from "@/lib/risco/score";
+import { MAPA_REGRAS_DETECCAO } from "@/lib/deteccao/regras";
+import { deteccoesRecentes } from "@/lib/deteccao/consulta";
+import { Evidencia, PainelRisco, SeloEstadoDeteccao } from "@/components/risco";
 
 export const metadata: Metadata = { title: "Pessoa · GovernorWeb" };
 
@@ -51,7 +56,10 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
 
     const membro = await tx.membro.findUnique({ where: { organizacaoId_operadorId: { organizacaoId: sessao.organizacaoId, operadorId: sessao.operadorId } }, select: { papel: true, acessoTimeline: true } });
     const podeTimeline = membro?.papel === "ADMIN" || membro?.acessoTimeline === true;
+    const risco = (await calcularRiscos(tx, [pessoa.id])).get(pessoa.id) ?? RISCO_ZERO;
     let eventos: Awaited<ReturnType<typeof tx.evento.findMany>> = [];
+    // Detecções: mesma regra de acesso da timeline (a RLS devolve vazio para quem não pode).
+    const deteccoes = podeTimeline && pessoa.contas.length ? await deteccoesRecentes(tx, pessoa.contas.map((c) => c.id)) : [];
     if (podeTimeline && pessoa.contas.length) {
       eventos = await tx.evento.findMany({
         where: whereTimeline(f, pessoa.contas),
@@ -64,13 +72,13 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
         acao: "TIMELINE_CONSULTADA",
         alvoTipo: "pessoa",
         alvoId: pessoa.id,
-        detalhes: { eventos: eventos.length, ...resumoFiltro(f), pagina: f.antes ? "seguinte" : "primeira" },
+        detalhes: { eventos: eventos.length, deteccoes: deteccoes.length, ...resumoFiltro(f), pagina: f.antes ? "seguinte" : "primeira" },
       });
     }
-    return { pessoa, podeTimeline, eventos };
+    return { pessoa, podeTimeline, eventos, risco, deteccoes };
   });
   if (!dados) notFound();
-  const { pessoa, podeTimeline, eventos } = dados;
+  const { pessoa, podeTimeline, eventos, risco, deteccoes } = dados;
 
   const ativas = pessoa.contas.filter((c) => !c.removidaEm);
   const papeis = ativas.flatMap((c) => c.papeis.map((p) => ({ ...p, fonte: c.conector.nome })));
@@ -107,6 +115,35 @@ export default async function Pessoa360(props: PageProps<"/pessoas/[id]">) {
             {papeis.some((p) => p.privilegiado && p.atribuicao === "ATIVA") ? <Selo classe="border-violet-800/70 bg-violet-950/60 text-violet-300">Privilegiada</Selo> : null}
           </div>
         </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Cartao titulo="Risco" acao={<span className="text-[11px] text-slate-500">privilégio + exposição + detecções</span>}>
+          <PainelRisco risco={risco} />
+        </Cartao>
+        <Cartao titulo={`Detecções (${JANELA_DETECCOES_DIAS} dias)`} className="lg:col-span-2" acao={podeTimeline ? <Link href="/deteccoes" className="text-[11px] text-slate-500 hover:text-marca-400">Todas →</Link> : undefined}>
+          {!podeTimeline ? (
+            <Vazio>O detalhe das detecções é dado de atividade (LGPD): só administradores ou leitores com acesso à timeline o veem. A contagem já entra no score.</Vazio>
+          ) : deteccoes.length === 0 ? (
+            <Vazio>Nenhuma detecção nos últimos {JANELA_DETECCOES_DIAS} dias.</Vazio>
+          ) : (
+            <ul className="space-y-2">
+              {deteccoes.map((d) => (
+                <li key={d.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-800 p-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-slate-100">{d.titulo}</p>
+                    <p className="text-xs text-slate-500">{dataHora(d.ocorridaEm)} · {d.conector.nome} · MITRE {MAPA_REGRAS_DETECCAO.get(d.regra)?.mitre.id ?? "—"}</p>
+                    <Evidencia detalhes={d.detalhes} />
+                  </div>
+                  <span className="flex gap-1">
+                    <SeloSeveridade valor={d.severidade} />
+                    <SeloEstadoDeteccao estado={d.estado} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Cartao>
       </div>
 
       {pessoa.constatacoes.length ? (

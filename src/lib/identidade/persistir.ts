@@ -11,6 +11,7 @@
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import type { Snapshot } from "@/lib/coleta/tipos";
+import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
 
 export interface ResumoPersistencia {
   aplicativos: number;
@@ -39,6 +40,8 @@ export async function persistirSnapshot(
   conectorId: string,
   snapshot: Snapshot,
   agora = new Date(),
+  /** Recebe os eventos já ligados às contas, para as detecções (M12) rodarem sem ler a timeline. */
+  saida?: { eventos?: EventoParaDeteccao[] },
 ): Promise<ResumoPersistencia> {
   // ── Contas ────────────────────────────────────────────────────────────────
   for (const c of snapshot.contas) {
@@ -151,6 +154,25 @@ export async function persistirSnapshot(
   }));
   let eventosNovos = 0;
   for (const lote of emLotes(eventos)) eventosNovos += (await tx.evento.createMany({ data: lote, skipDuplicates: true })).count;
+  if (saida) {
+    saida.eventos = snapshot.eventos.map((e, i) => ({
+      idExterno: e.idExterno,
+      conectorId,
+      contaId: eventos.at(i)?.contaId ?? null,
+      contaAlvoId: e.alvo ? (idPorLogin.get(e.alvo.toLowerCase()) ?? null) : null,
+      ocorridoEm: e.ocorridoEm,
+      fonte: e.fonte,
+      classeUid: e.classeUid,
+      atividade: e.atividade,
+      resultado: e.resultado,
+      atorLogin: e.atorLogin,
+      alvo: e.alvo,
+      ip: e.ip,
+      pais: e.pais,
+      aplicativo: e.aplicativo,
+      detalhes: e.detalhes,
+    }));
+  }
 
   // ── Aplicativos e credenciais (#18): substituídos; só metadados ────────────
   let aplicativos = 0;

@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import { situacaoAncora } from "@/lib/ancora/estado";
 import { CATALOGO, VERSAO_CATALOGO, type DefinicaoMetrica } from "./catalogo";
+import { calcularRiscos } from "@/lib/risco/calcular";
 
 /** Conector com coleta concluída nas últimas 26 horas conta como coberto (diária com folga). */
 export const JANELA_COBERTURA_MS = 26 * 3_600_000;
@@ -120,6 +121,18 @@ export async function calcularMetricas(tx: TransacaoOrganizacao, organizacaoId: 
   });
   valores.set("identity.privileged_accounts", { valor: privilegiadas, detalhe: {}, coletadoEm: maisAntigo, indeterminado: semColeta });
   valores.set("posture.critical_findings", { valor: criticas, detalhe: {}, coletadoEm: maisAntigo, indeterminado: semColeta });
+
+  // Fase 1c: detecções e score de risco (contagens do banco, sem evidência nem pessoa).
+  const [[pendentes], porSeveridade, riscos] = await Promise.all([
+    tx.$queryRaw<{ n: bigint }[]>`SELECT deteccao_contagem_pendente(${new Date(agora.getTime() - 24 * 3_600_000)}) AS n`,
+    tx.$queryRaw<{ severidade: string; n: bigint }[]>`SELECT severidade, sum(n)::bigint AS n FROM deteccao_contagem_por_pessoa(${new Date(agora.getTime() - 30 * 86_400_000)}) GROUP BY severidade`,
+    calcularRiscos(tx, undefined, agora),
+  ]);
+  const altas = porSeveridade.filter((p) => p.severidade === "ALTA" || p.severidade === "CRITICA").reduce((s, p) => s + Number(p.n), 0);
+  valores.set("threats.detections_untriaged_24h", { valor: Number(pendentes?.n ?? 0), detalhe: {}, coletadoEm: maisAntigo, indeterminado: semColeta });
+  valores.set("threats.high_severity_detections_30d", { valor: altas, detalhe: { janelaDias: 30 }, coletadoEm: maisAntigo, indeterminado: semColeta });
+  const emRisco = [...riscos.values()].filter((r) => r.score >= 50);
+  valores.set("identity.high_risk_people", { valor: emRisco.length, detalhe: { criticas: emRisco.filter((r) => r.faixa === "CRITICO").length }, coletadoEm: maisAntigo, indeterminado: semColeta });
   valores.set("platform.collection_coverage", {
     valor: conectores.length ? percentualParaBaixo(cobertos, conectores.length) : 0,
     detalhe: { conectores: conectores.length, cobertos, janelaHoras: JANELA_COBERTURA_MS / 3_600_000 },

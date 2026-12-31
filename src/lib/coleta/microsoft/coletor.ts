@@ -6,6 +6,7 @@
  * derrubam a coleta: viram aviso no resumo e o restante segue.
  */
 import { ErroGraph, ErroPermissaoGraph, type ClienteGraph } from "./graph";
+import { permissoesAltasEm } from "@/lib/deteccao/permissoes";
 import {
   data,
   emailOuNulo,
@@ -46,6 +47,62 @@ export const ROLES_PRIVILEGIADAS: Readonly<Record<string, string>> = {
 };
 export const GLOBAL_ADMIN = "62e90394-69f5-4237-9190-012177145e10";
 const MAPA_PRIVILEGIADAS = new Map(Object.entries(ROLES_PRIVILEGIADAS));
+
+/** Recurso afetado num registro de auditoria do diretório. */
+interface AlvoAuditoria {
+  id?: string;
+  displayName?: string;
+  userPrincipalName?: string;
+  type?: string;
+  modifiedProperties?: { displayName?: string; newValue?: string | null }[];
+}
+
+/** Valor novo de uma propriedade alterada (o Graph manda texto JSON, ex.: "\"Global Administrator\""). */
+function propriedadeNova(alvos: readonly AlvoAuditoria[], nome: string): string | null {
+  for (const t of alvos) {
+    const p = t.modifiedProperties?.find((m) => m.displayName === nome);
+    if (p && typeof p.newValue === "string") {
+      try {
+        const v: unknown = JSON.parse(p.newValue);
+        if (typeof v === "string") return v;
+      } catch {
+        // não é JSON: usa o texto como veio
+      }
+      return p.newValue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Detalhes da auditoria usados pelas detecções (M12): role atribuída (template, nome e se é
+ * privilegiada) e permissões de um consentimento. Só metadados; nenhum segredo vem nesses campos.
+ */
+export function detalhesAuditoria(alvos: readonly AlvoAuditoria[], appIniciador?: string | null): Record<string, string | boolean | null> {
+  const role = alvos.find((t) => t.type === "Role");
+  const template = texto(propriedadeNova(alvos, "Role.TemplateId") ?? role?.id, 64)?.toLowerCase() ?? null;
+  const nomeRole = texto(propriedadeNova(alvos, "Role.DisplayName") ?? role?.displayName, 200);
+  // Consentimento ("Consent to application"), concessão delegada por API ("Add delegated permission
+  // grant") e permissão de aplicação ("Add app role assignment to service principal").
+  const bruto = propriedadeNova(alvos, "ConsentAction.Permissions") ?? propriedadeNova(alvos, "DelegatedPermissionGrant.Scope") ?? propriedadeNova(alvos, "AppRole.Value");
+  const admin = propriedadeNova(alvos, "ConsentContext.IsAdminConsent");
+  const saida: Record<string, string | boolean | null> = {};
+  if (template || nomeRole) {
+    saida.papelTemplate = template;
+    saida.papelNome = nomeRole;
+    saida.papelPrivilegiado = template ? MAPA_PRIVILEGIADAS.has(template) : false;
+  }
+  if (bruto) {
+    // As permissões altas são avaliadas no texto inteiro, antes de qualquer corte para caber na coluna.
+    saida.permissoesAltas = permissoesAltasEm(bruto).join(" ") || null;
+    saida.permissoes = texto(bruto, 1000);
+    saida.consentimentoAdmin = admin === null ? null : /^true$/i.test(admin);
+  }
+  // App que fez a mudança (ex.: MS-PIM, que replica no diretório as ativações de role elegível).
+  const app = texto(appIniciador, 120);
+  if (app && (template || nomeRole)) saida.iniciadoPorApp = app;
+  return saida;
+}
 
 /** Métodos de MFA resistentes a phishing (nomes do relatório userRegistrationDetails). */
 const METODOS_RESISTENTES = new Set([
@@ -516,15 +573,17 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
         category?: string;
         result?: string;
         initiatedBy?: { user?: { id?: string; userPrincipalName?: string }; app?: { displayName?: string } };
-        targetResources?: { displayName?: string; userPrincipalName?: string; type?: string }[];
+        targetResources?: AlvoAuditoria[];
       }>(`/v1.0/auditLogs/directoryAudits?$filter=activityDateTime ge ${desde}&$top=999`, "auditoria do diretório"),
     [],
   );
   for (const a of auditoria) {
     const quando = data(a.activityDateTime);
     if (!quando) continue;
-    const alvo = a.targetResources?.[0];
+    // Alvo principal: a conta (quando houver) e não a role ou o grupo envolvidos.
+    const alvo = a.targetResources?.find((t) => t.type === "User") ?? a.targetResources?.[0];
     const categoria = a.category ?? "";
+    const extra = detalhesAuditoria(a.targetResources ?? [], a.initiatedBy?.app?.displayName);
     eventos.push({
       idExterno: a.id.slice(0, 255),
       ocorridoEm: quando,
@@ -540,7 +599,7 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
       cidade: null,
       aplicativo: null,
       fonte: "ENTRA_AUDITORIA",
-      detalhes: { categoria: texto(categoria, 100), tipoAlvo: texto(alvo?.type, 100) },
+      detalhes: { categoria: texto(categoria, 100), tipoAlvo: texto(alvo?.type, 100), ...extra },
     });
   }
 

@@ -4,6 +4,7 @@ import { exigirSessao } from "@/lib/sessao";
 import { comOrganizacao } from "@/lib/db/prisma";
 import { Cartao, Selo, SeloColetor, SeloLacuna, SeloSeveridade, Vazio, dataHora, ROTULO_CONECTOR } from "@/components/ui";
 import { avaliarLacuna, estadoColetor } from "@/lib/coleta/operacao";
+import { calcularRiscos } from "@/lib/risco/calcular";
 
 export const metadata: Metadata = { title: "Visão geral · GovernorWeb" };
 
@@ -41,7 +42,17 @@ export default async function VisaoGeral() {
       tx.dispositivo.count({ where: { habilitado: { not: false } } }),
       tx.dispositivo.count({ where: { habilitado: { not: false }, OR: [{ criptografado: false }, { conformidade: "NAO_CONFORME" }] } }),
     ]);
-    return { pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal, aplicativos, credenciaisAtencao, dispositivos, dispositivosRisco };
+    // Fase 1c: detecções (só contagem, sem evidência) e pessoas com score alto ou crítico.
+    const [deteccoes, riscos] = await Promise.all([
+      tx.$queryRaw<{ severidade: string; n: bigint }[]>`SELECT severidade, sum(n)::bigint AS n FROM deteccao_contagem_por_pessoa(now() - interval '30 days') GROUP BY severidade`,
+      calcularRiscos(tx),
+    ]);
+    const emRisco = [...riscos.values()].filter((r) => r.faixa === "ALTO" || r.faixa === "CRITICO");
+    return {
+      pessoas, contas, privilegiadas, semMfaAdmins, conectores, porSeveridade, principais, concluidas, sinal, aplicativos, credenciaisAtencao, dispositivos, dispositivosRisco,
+      deteccoes: new Map(deteccoes.map((d) => [d.severidade, Number(d.n)])),
+      emRisco: { total: emRisco.length, criticos: emRisco.filter((r) => r.faixa === "CRITICO").length },
+    };
   });
 
   const agora = new Date();
@@ -50,6 +61,7 @@ export default async function VisaoGeral() {
   const ultimoSinal = dados.sinal._max.vistoEm;
   const contagem = new Map(dados.porSeveridade.map((g) => [g.severidade, g._count]));
   const totalAbertas = [...contagem.values()].reduce((a, b) => a + b, 0);
+  const totalDeteccoes = [...dados.deteccoes.values()].reduce((a, b) => a + b, 0);
   const cartoes = [
     { titulo: "Pessoas", valor: dados.pessoas, nota: "Identidades unificadas entre as fontes", href: "/pessoas" },
     { titulo: "Contas", valor: dados.contas, nota: `${dados.conectores.length} ${dados.conectores.length === 1 ? "fonte conectada" : "fontes conectadas"}`, href: "/conectores" },
@@ -57,11 +69,13 @@ export default async function VisaoGeral() {
     { titulo: "Constatações abertas", valor: totalAbertas, nota: `${contagem.get("CRITICA") ?? 0} críticas · ${contagem.get("ALTA") ?? 0} altas`, href: "/postura" },
     { titulo: "Aplicativos com credencial", valor: dados.aplicativos, nota: dados.credenciaisAtencao ? `${dados.credenciaisAtencao} credenciais vencidas ou vencendo` : "Nenhuma credencial vencendo em 30 dias", href: "/aplicativos" },
     { titulo: "Devices", valor: dados.dispositivos, nota: dados.dispositivosRisco ? `${dados.dispositivosRisco} sem criptografia ou fora de conformidade` : "Nenhum com risco apontado", href: "/dispositivos" },
+    { titulo: "Detecções (30 dias)", valor: totalDeteccoes, nota: totalDeteccoes ? `${dados.deteccoes.get("CRITICA") ?? 0} críticas · ${dados.deteccoes.get("ALTA") ?? 0} altas` : "Nenhum sinal de ataque nos logs", href: "/deteccoes" },
+    { titulo: "Pessoas em risco alto", valor: dados.emRisco.total, nota: dados.emRisco.total ? `${dados.emRisco.criticos} em risco crítico` : "Nenhuma com score acima de 50", href: "/pessoas?ordem=risco" },
   ];
 
   return (
     <main className="mx-auto max-w-6xl space-y-8 px-6 py-10">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cartoes.map((c) => (
           <Link key={c.titulo} href={c.href} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 transition-colors hover:border-slate-600">
             <p className="text-xs font-semibold uppercase tracking-wider text-marca-400">{c.titulo}</p>

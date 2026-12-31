@@ -6,6 +6,37 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0-alpha.1] - 2026-12-31 — detecções de ameaça e score de risco (Fase 1c)
+
+### Adicionado
+- **Detecções de ameaça de identidade** (M12): cinco regras declarativas no estilo Sigma, com técnica do MITRE ATT&CK e recomendação. São elas: viagem impossível (T1078), senhas erradas seguidas de sucesso (T1110), rajada de MFA negado (T1621), role privilegiada atribuída no Entra ou no Google (T1098.003; crítica para Global Administrator) e consentimento de aplicativo com permissão alta (T1528). Documentação em `docs/deteccoes.md`.
+- As regras rodam no coletor sobre os eventos que a coleta acabou de ler, em memória: o coletor continua sem leitura da timeline. Para a viagem impossível entre coletas, ele guarda só o último login com sucesso de cada conta (horário e país).
+- Chave estável por detecção (conector + id do evento) e supressão por regra, conta e janela: coletas sobrepostas não duplicam.
+- O conector Microsoft passa a trazer, da auditoria do diretório, a role atribuída (template, nome e se é privilegiada) e as permissões de um consentimento. O alvo principal agora é a conta, e não a role. No Google, o alvo das ações do console vem do parâmetro `USER_EMAIL`. Nenhuma permissão nova de API.
+- **Tela de Detecções** com filtros por estado, regra e severidade, evidência legível e as regras ativas. **Triagem por ADMIN** (reconhecer, falso positivo com motivo, reabrir), registrada na trilha (`DETECCAO_TRIADA`).
+- **Score de risco por pessoa**, de 0 a 100 e explicável: privilégio (até 30), constatações abertas (até 30), detecções dos últimos 30 dias (até 40) e agravante de 10 para conta privilegiada com detecção. Aparece na Pessoa 360, como coluna e ordenação na lista de pessoas e na visão geral (pessoas em risco alto).
+- Três métricas novas no catálogo da ponte com o GRCWeb: `threats.detections_untriaged_24h` (limiar `= 0`; ISO 27001 A.5.25, PCI DSS 10.4.3, CIS 8.11), `threats.high_severity_detections_30d` e `identity.high_risk_people`. O catálogo vai a 17 métricas, na mesma versão (só acréscimo).
+- Demonstração com um ataque fictício: senha descoberta a partir de Lisboa com viagem impossível, rajada de MFA, role atribuída e consentimento de aplicativo. Prints novos (17 e 18) e os demais refeitos com o menu novo.
+
+### Segurança
+- Tabela `deteccao` com RLS (FORCE) e policy por role:
+  - o coletor só insere, sempre ABERTA, e lê só as colunas da supressão, sem evidência nem triagem;
+  - a web lê com a permissão de timeline e altera só as colunas de triagem (grant por coluna), como ADMIN e em nome próprio. Um trigger confere o operador e carimba a data.
+- Evidência das detecções (país, IP, horários) com a mesma regra da timeline (LGPD). Cada consulta à lista vai para a trilha (`DETECCOES_CONSULTADAS`). O score e as métricas usam funções do banco que devolvem só contagens.
+- A retenção da timeline também apaga as detecções e o último login antigos.
+- A evidência é limitada a 3000 bytes antes de gravar: texto externo grande ou com caracteres de vários bytes não derruba a transação da coleta.
+- Ameaça T44 no modelo de ameaças.
+- **Revisão de segurança independente antes da publicação.** Não achou nada de severidade alta: RLS, grants, trigger e rota de triagem resistiram às tentativas de abuso nas três roles. Os achados foram corrigidos:
+  - Permissões de um consentimento eram cortadas em 1000 caracteres antes da comparação, e um escopo alto no fim de um grant grande escapava. Agora o coletor avalia o texto inteiro, só o lado novo da mudança, e grava `permissoesAltas`. A regra passou a cobrir também a concessão delegada via API e a permissão de aplicação.
+  - A ativação de role elegível, que o PIM replica no diretório como "Add member to role", dispararia `NOVO_ADMIN` a cada uso. O coletor agora guarda o app iniciador e a regra exclui o MS-PIM.
+  - Na força bruta, vários ciclos dentro da mesma janela davam várias detecções na mesma coleta. Agora é uma por janela, como na contagem.
+  - "Maior risco primeiro" só considerava as primeiras 20 mil pessoas por nome. Agora ordena a partir de quem tem algum fator de risco e completa com o restante em ordem alfabética, paginado no banco.
+  - A triagem por ADMIN rebaixado no meio da sessão respondia 500. Agora é recusada sem erro interno.
+  - O coletor lia o histórico inteiro das detecções (só metadados). Agora vê só os últimos 31 dias, o que a supressão precisa.
+  - O último login passou a ser gravado em lote, e não uma instrução por conta.
+  - A FK de `triada_por` não apaga mais em cascata.
+  - Limite conhecido documentado: uma janela com mais de cerca de 200 mil logins faz a coleta falhar.
+
 ## [0.2.0-alpha.9] - 2026-12-31 — role própria do coletor e testemunha da âncora
 
 ### Adicionado

@@ -33,7 +33,7 @@ O **GovernorWeb** é uma plataforma open source de governança de identidade e p
 O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Entra, no Google, no AD e no Azure DevOps, cada sistema com o próprio console e a própria retenção de logs. Saber se um desligado ainda tem acesso, quem é admin de verdade ou o que alguém fez na última semana exige abrir vários lugares, e os logs somem antes de alguém olhar. O GovernorWeb liga as contas à pessoa, guarda a própria cópia da atividade e faz isso para várias organizações e tenants ao mesmo tempo, **sem nunca alterar nada** nos ambientes monitorados.
 
 > [!NOTE]
-> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável, a **v0.2.0-alpha.8** antecipa a ponte com o GRCWeb (catálogo de métricas e API com token) e a **v0.2.0-alpha.9** separa a role do banco da web e do coletor e põe a web para conferir a âncora sozinha.
+> Projeto pessoal e de portfólio, em desenvolvimento ativo. A **v0.1 (Fase 1a)**, revisada na **v0.1.1**, traz os conectores Microsoft e Google, a pessoa unificada (Identity 360), a timeline de atividade e a postura de identidade, sobre a **Fase 0** (MFA, isolamento por organização, trilha de auditoria íntegra, cliente HTTP somente leitura e implantação no Azure). A pré-versão **v0.2.0-alpha.1** abre a **Fase 1b** com o inventário de credenciais de aplicativos e os devices de cada pessoa, a **v0.2.0-alpha.2** traz o conector Azure DevOps e o coletor implantável no Azure com segredos isolados da web, a **v0.2.0-alpha.3** tira a chave do Google do caminho de produção (federação de identidade), a **v0.2.0-alpha.4** permite vários clientes na mesma instância, a **v0.2.0-alpha.5** completa o Azure DevOps (admin por grupo do Entra, vínculo pelo objectId e log de auditoria na timeline) a **v0.2.0-alpha.6** traz a coleta automática por conector a **v0.2.0-alpha.7** guarda a cabeça da trilha de auditoria fora do banco, em armazenamento imutável, a **v0.2.0-alpha.8** antecipa a ponte com o GRCWeb (catálogo de métricas e API com token) a **v0.2.0-alpha.9** separa a role do banco da web e do coletor e põe a web para conferir a âncora sozinha. A pré-versão **v0.3.0-alpha.1** abre a **Fase 1c** com as detecções de ameaça de identidade e o score de risco por pessoa.
 
 ## ✨ Destaques
 
@@ -43,6 +43,8 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 | 🧑‍💼 **Identity 360** | Uma pessoa unificada entre Entra ID e Google Workspace (por matrícula ou e-mail, com vínculo manual), com contas, grupos, roles ativas e elegíveis no PIM, MFA, licenças, devices e as contas do Azure DevOps. AD no restante da Fase 1b. |
 | 🧰 **Azure DevOps** | Usuários, nível de acesso e último acesso, grupos de segurança e quem é admin da coleção ou de projeto, inclusive por grupo do Entra aninhado. Contas ligadas à pessoa pelo objectId do Entra (convidado ou conta pessoal com e-mail igual não vira a pessoa errada) e log de auditoria na timeline. Mesmo app, sem PAT. *(v0.2.0-alpha.2 e alpha.5)* |
 | 🕓 **Timeline de atividade** | Logins e auditoria do Entra e atividade de login e do console do Google numa linha do tempo por pessoa, normalizada em OCSF. Busca por IP, país, aplicativo, período e por eventos feitos pela pessoa ou sobre ela, exportação CSV/JSON com os mesmos filtros e retenção própria. |
+| 🚨 **Detecções de ameaça** | Cinco regras declarativas no estilo Sigma, com técnica do MITRE ATT&CK: viagem impossível, senhas erradas seguidas de sucesso, rajada de MFA negado, role privilegiada atribuída e consentimento de aplicativo com permissão alta. Rodam no coletor sobre os eventos de cada coleta, sem ler a timeline do banco, e não duplicam entre coletas sobrepostas. Triagem por ADMIN (reconhecida ou falso positivo), registrada na trilha. Detalhes em [docs/deteccoes.md](docs/deteccoes.md). *(v0.3.0-alpha.1)* |
+| 🎯 **Score de risco por pessoa** | De 0 a 100, explicável: privilégio (impacto), constatações abertas (exposição) e detecções dos últimos 30 dias (sinal), com agravante para conta privilegiada sob ataque. Na Pessoa 360, na lista de pessoas (ordenável) e na visão geral. *(v0.3.0-alpha.1)* |
 | 🛡️ **Postura de identidade** | 21 regras com referência de mercado (CISA SCuBA, CIS, PCI DSS, ISO 27001): admin sem MFA ou sem MFA resistente a phishing, Global Admins fora da faixa, role permanente com PIM disponível, autenticação legada, contas e convidados inativos, conta órfã, conta do DevOps sem identidade no Entra, grupo do Entra em admin do DevOps sem membros lidos, conflito de unificação, licença em conta desabilitada, credencial de aplicativo vencida ou vencendo, segredo com validade longa, aplicativo sem dono, device sem criptografia, fora de conformidade ou sem contato. |
 | 🔑 **Credenciais de aplicativos** | Registros de aplicativo e service principals com segredo ou certificado, com vencimento e dono. Só metadados: o valor da credencial nunca é lido. *(v0.2.0-alpha.1)* |
 | 💻 **Devices da pessoa** | Entra ID, Intune (opcional) e Google (móvel e ChromeOS) ligados à pessoa pelas contas, com conformidade, criptografia e último contato. Não é MDM. *(v0.2.0-alpha.1)* |
@@ -52,14 +54,14 @@ O problema é conhecido de quem cuida de acesso: a mesma pessoa tem conta no Ent
 | 🔑 **Nenhum segredo de cliente guardado** | App multi-tenant com certificado ou federated credential; Google com escopos `.readonly` e workload identity federation. |
 | 🧾 **Trilha de auditoria íntegra** | Log append-only com hash encadeado calculado pelo banco e âncora externa: a cada hora, a cabeça da cadeia de cada organização vai para o Log Analytics e para um Blob imutável (WORM), com alertas se a exportação parar ou divergir. A verificação recalcula a cadeia fora do banco e compara com as âncoras, então reescrever o log com os hashes recalculados, mesmo com a role dona, deixa rastro. Registra também quem consultou a atividade de quem (LGPD). |
 | 🔐 **MFA para todo operador** | Login corporativo (Entra ID ou Google, sem convidados) e TOTP próprio, com bloqueio de replay e de força bruta. |
-| 🔗 **Ponte com o GRCWeb** | Catálogo versionado de 14 métricas (MFA de admins, contas órfãs, inativas, credenciais vencidas, cobertura de coleta, integridade da trilha…), mapeado para ISO 27001, PCI DSS, CIS e LGPD, servido por API com token só leitura e só agregados. O [GRCWeb](https://github.com/palexandrino/GRCWeb) lê, compara com o limiar de cada controle e abre achado quando há desvio. Contrato em [docs/api-metricas.md](docs/api-metricas.md). |
+| 🔗 **Ponte com o GRCWeb** | Catálogo versionado de 17 métricas (MFA de admins, contas órfãs, inativas, credenciais vencidas, detecções sem triagem há mais de 24 horas, pessoas em risco alto, cobertura de coleta, integridade da trilha…), mapeado para ISO 27001, PCI DSS, CIS e LGPD, servido por API com token só leitura e só agregados. O [GRCWeb](https://github.com/palexandrino/GRCWeb) lê, compara com o limiar de cada controle e abre achado quando há desvio. Contrato em [docs/api-metricas.md](docs/api-metricas.md). |
 
 ## 🖥 Telas
 
 Telas com dados fictícios de demonstração (Empresa Demo, pessoas e tenants inventados; script em `scripts/demo-seed.ts`).
 
 ### Visão geral
-Pessoas, contas, contas privilegiadas e constatações abertas, o que pede atenção primeiro e a situação de cada fonte.
+Pessoas, contas, contas privilegiadas, constatações abertas, detecções dos últimos 30 dias e pessoas em risco alto, o que pede atenção primeiro e a situação de cada fonte.
 
 <img src="docs/screenshots/07-visao-geral.png" alt="Visão geral com indicadores, constatações críticas e situação das fontes" width="100%">
 
@@ -67,6 +69,16 @@ Pessoas, contas, contas privilegiadas e constatações abertas, o que pede aten�
 Todas as contas da pessoa em cada fonte, com situação e MFA, roles ativas e elegíveis, licenças, grupos e a timeline de atividade com busca avançada (IP, país, aplicativo, período, feito por ela ou sobre ela) e exportação. Cada consulta fica registrada na auditoria, com os filtros usados.
 
 <img src="docs/screenshots/09-pessoa-360.png" alt="Pessoa 360 com contas no Entra e no Google, roles, licenças, grupos e timeline" width="100%">
+
+### Detecções
+Sinais de ataque encontrados nos logs de cada coleta, com a evidência (país, IP, intervalo, permissões), a técnica do MITRE ATT&CK e a triagem do ADMIN (reconhecer, falso positivo com motivo, reabrir). A lista mostra dado de atividade das pessoas: só ADMIN ou leitor com acesso à timeline a veem, e cada consulta vai para a trilha de auditoria. No exemplo, a senha do Bruno (User Administrator, sem MFA) é descoberta a partir de Lisboa, 15 minutos depois de um login dele no Brasil.
+
+<img src="docs/screenshots/17-deteccoes.png" alt="Detecções com viagem impossível, força bruta, rajada de MFA, role privilegiada atribuída e consentimento de aplicativo" width="100%">
+
+### Risco da pessoa
+O score explica de onde vem cada ponto. Na mesma tela, as detecções da pessoa ao lado das constatações de postura e, na timeline, as 12 senhas erradas seguidas do login com sucesso.
+
+<img src="docs/screenshots/18-pessoa-risco.png" alt="Pessoa 360 com score de risco 100, detecções, constatações e timeline do ataque" width="100%">
 
 ### Postura de identidade
 Constatações agrupadas por regra, com a referência de mercado e a recomendação. Somem sozinhas quando o problema é corrigido na fonte e ficam no histórico como resolvidas.
@@ -91,7 +103,7 @@ A mesma pessoa com contas no Entra ID, no Google e no Azure DevOps. Desativada n
 <details>
 <summary><b>Pessoas, conectores e configurações</b></summary>
 
-**Pessoas**, com filtro por situação e por role privilegiada:
+**Pessoas**, com filtro por situação e por role privilegiada, e ordenação por risco:
 
 <img src="docs/screenshots/08-pessoas.png" alt="Lista de pessoas com fontes, MFA, último login e constatações" width="100%">
 
@@ -201,7 +213,7 @@ flowchart LR
 1. **Consentimento:** cada tenant aprova um app coletor com permissões só de leitura. As permissões, o motivo de cada uma e como revogar ficam em [docs/permissions.md](docs/permissions.md).
 2. **Coleta:** um ADMIN pede a coleta; o processo coletor (separado da web) pega da fila, lê inventário e logs desde a última coleta e normaliza os eventos num esquema comum baseado em OCSF.
 3. **Pessoa unificada:** cada conta e cada evento são ligados a uma pessoa, por e-mail, UPN, employeeId ou vínculo manual. Se matrícula e e-mail apontarem para pessoas diferentes, a conta não é vinculada e vira constatação.
-4. **Postura e detecção:** regras apontam o que está fora do esperado (admin sem MFA, conta órfã, convidado antigo, autenticação legada) e são recalculadas a cada coleta.
+4. **Postura e detecção:** regras de postura apontam o que está fora do esperado (admin sem MFA, conta órfã, convidado antigo, autenticação legada) e são recalculadas a cada coleta. As regras de detecção rodam sobre os eventos que a coleta acabou de ler, em memória, e o score de risco junta privilégio, postura e detecções.
 5. **Saída:** o painel mostra; integrações levam eventos e achados ao SIEM, a tickets e, na Fase 2, ao GRCWeb. Ninguém age no tenant pelo GovernorWeb.
 
 A visão completa (módulos, modelo de acesso por plataforma, pipeline de logs, requisitos não funcionais e riscos) está em **[docs/arquitetura.md](docs/arquitetura.md)**.
@@ -213,7 +225,7 @@ O GovernorWeb concentra o mapa de acessos e a atividade de organizações inteir
 | Camada | Controles |
 | --- | --- |
 | **Tenants monitorados** | Permissões só de leitura; cliente HTTP único com allowlist de host, método, caminho e cabeçalhos; corpos de consulta validados por esquema estrito e re-serializados; sem redirecionamento; teste de escrita bloqueada por conector; token por certificado (Microsoft) e delegação só `.readonly` (Google), sem SDK com cliente HTTP próprio |
-| **Timeline (LGPD)** | Leitura restrita por RLS a ADMIN ou leitor autorizado; consultas e exportações registradas na auditoria; retenção configurável aplicada a cada coleta e de hora em hora pelo coletor; exportação protegida contra injeção de fórmula |
+| **Timeline e detecções (LGPD)** | Leitura restrita por RLS a ADMIN ou leitor autorizado, também para a evidência das detecções (o score usa só contagens); consultas e exportações registradas na auditoria; triagem só por ADMIN, em nome próprio e com data carimbada pelo banco; o coletor detecta sem ler a timeline; retenção configurável aplicada a cada coleta e de hora em hora pelo coletor; exportação protegida contra injeção de fórmula |
 | **Autenticação** | OIDC com Entra ID (sem convidados B2B) ou Google (domínio restrito); TOTP obrigatório, com segredo cifrado, bloqueio de replay e limites de tentativa |
 | **Sessão** | JWT cifrado (JWE) em cookie `__Secure-`; inatividade de 2 h e limite absoluto de 12 h; revogação de todas as sessões no logout; papel e vínculo revalidados no banco |
 | **Isolamento** | Row-Level Security com FORCE; web e coletor com roles próprias, que não são donas das tabelas e não têm BYPASSRLS: a web não grava dados coletados nem chama as funções do coletor, e o coletor não lê MFA, sessões nem tokens (o coletor recusa partir com outra role); contexto de organização por transação; testes negativos de vazamento e da matriz de privilégios nas duas direções |
@@ -385,8 +397,8 @@ Cada etapa sai como uma versão pública. O escopo vem da rotina de uma área de
 - [x] **Azure DevOps completo** (v0.2.0-alpha.5): admin por grupo do Entra aninhado, vínculo pelo objectId e log de auditoria na timeline.
 
 ### 🚨 Fase 1c — Detecção e resposta (v0.3)
-- [ ] **Detecções** no estilo Sigma: viagem impossível, falhas seguidas de sucesso, rajada de MFA, novo admin, consentimento de app com permissão alta.
-- [ ] **Score de risco** por pessoa (privilégio, exposição e detecções).
+- [x] **Detecções** no estilo Sigma (v0.3.0-alpha.1): viagem impossível, falhas seguidas de sucesso, rajada de MFA, novo admin, consentimento de app com permissão alta, com triagem registrada.
+- [x] **Score de risco** por pessoa (v0.3.0-alpha.1): privilégio, exposição e detecções, explicável.
 - [ ] **Drift** entre coletas, com alertas por e-mail e webhook.
 - [ ] **Revisão de acesso** com decisão registrada como evidência.
 - [ ] **Integrações de saída:** Microsoft Sentinel, syslog/CEF, webhook e tickets (Azure DevOps ou Jira).
