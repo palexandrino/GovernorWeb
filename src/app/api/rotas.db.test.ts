@@ -6,6 +6,7 @@
  * corpo, conflitos e o registro na trilha de auditoria.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { autorizarIdentificador } from "@/test/autorizacao";
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -75,8 +76,10 @@ beforeAll(async () => {
   await dona.query("INSERT INTO membro (organizacao_id, operador_id, papel) VALUES ($1, $2, 'ADMIN'), ($1, $3, 'LEITOR'), ($4, $5, 'ADMIN')", [org, admin, leitor, orgB, adminB]);
 
   // Uma pessoa com uma conta, para as rotas de vínculo e de timeline.
+  const tenantBase = randomUUID();
+  await autorizarIdentificador(dona, org, "MICROSOFT", tenantBase);
   [pessoa, conta] = await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
-    const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Base", identificadorExterno: randomUUID() } });
+    const c = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Base", identificadorExterno: tenantBase } });
     const p = await tx.pessoa.create({ data: { organizacaoId: org, nomeExibicao: "Ana Teste", emailPrincipal: `ana-${sufixo}@exemplo.test` } });
     const ct = await tx.conta.create({
       data: { organizacaoId: org, conectorId: c.id, idExterno: "u-ana", tipo: "USUARIO", login: `ana-${sufixo}@exemplo.test`, nomeExibicao: "Ana Teste", habilitada: true, pessoaId: p.id },
@@ -125,10 +128,36 @@ describe("barreiras comuns às rotas de escrita", () => {
   });
 });
 
+describe("autorização de identificador externo (T38)", () => {
+  it("sem autorização: 403 genérico e tentativa registrada na auditoria", async () => {
+    logar(admin, org, "ADMIN");
+    const antes = await contarAuditoria("CONECTOR_RECUSADO");
+    const r = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Não autorizado", tenantId: randomUUID() }));
+    expect(r.status).toBe(403);
+    expect(((await r.json()) as { erro: string }).erro).toMatch(/não está autorizada/);
+    expect(await contarAuditoria("CONECTOR_RECUSADO")).toBe(antes + 1);
+  });
+
+  it("identificador autorizado para outra organização: mesma resposta, sem revelar que existe", async () => {
+    const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    logar(adminB, orgB, "ADMIN");
+    const r = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Tomar o tenant", tenantId }));
+    expect(r.status).toBe(403);
+    expect(((await r.json()) as { erro: string }).erro).toMatch(/não está autorizada/);
+    // Depois que a organização dona cadastra, a outra continua recebendo 403 (nunca 409).
+    logar(admin, org, "ADMIN");
+    expect((await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Legítimo", tenantId }))).status).toBe(201);
+    logar(adminB, orgB, "ADMIN");
+    expect((await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "De novo", tenantId: tenantId.toUpperCase() }))).status).toBe(403);
+  });
+});
+
 describe("conectores e coletas", () => {
   it("ADMIN cadastra conector Microsoft; duplicado dá 409; auditoria registra", async () => {
     logar(admin, org, "ADMIN");
     const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
     const r = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Tenant lab", tenantId }));
     expect(r.status).toBe(201);
     expect((await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "De novo", tenantId }))).status).toBe(409);
@@ -145,11 +174,16 @@ describe("conectores e coletas", () => {
   it("ADMIN cadastra conector Azure DevOps com organização e tenant; nome inválido dá 400", async () => {
     logar(admin, org, "ADMIN");
     const tenantId = randomUUID();
-    const r = await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "DevOps lab", organizacao: "Org-Lab", tenantId }));
+    const orgDevOps = `org-lab-${randomUUID().slice(0, 8)}`;
+    await autorizarIdentificador(dona, org, "AZURE_DEVOPS", orgDevOps);
+    // Tenant do DevOps ainda sem autorização MICROSOFT: recusado como qualquer identificador.
+    expect((await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "DevOps lab", organizacao: orgDevOps.toUpperCase(), tenantId }))).status).toBe(403);
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    const r = await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "DevOps lab", organizacao: orgDevOps.toUpperCase(), tenantId }));
     expect(r.status).toBe(201);
     const { id } = (await r.json()) as { id: string };
     const salvo = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.conector.findUnique({ where: { id }, select: { identificadorExterno: true, configuracao: true } }));
-    expect(salvo).toEqual({ identificadorExterno: "org-lab", configuracao: { tenantId } });
+    expect(salvo).toEqual({ identificadorExterno: orgDevOps, configuracao: { tenantId } });
     for (const organizacao of ["dev.azure.com/org", "org/../x", ""]) {
       expect((await rotaConectores.POST(pedido("POST", { tipo: "AZURE_DEVOPS", nome: "X", organizacao, tenantId }))).status).toBe(400);
     }
@@ -158,7 +192,9 @@ describe("conectores e coletas", () => {
 
   it("coleta: enfileira, recusa duplicada e não enxerga conector de outra organização", async () => {
     logar(admin, org, "ADMIN");
-    const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para coletar", tenantId: randomUUID() }));
+    const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para coletar", tenantId }));
     const { id } = (await criado.json()) as { id: string };
     expect((await rotaColetas.POST(pedido("POST"), ctx(id))).status).toBe(201);
     expect((await rotaColetas.POST(pedido("POST"), ctx(id))).status).toBe(409);
@@ -170,7 +206,9 @@ describe("conectores e coletas", () => {
 
   it("remoção: ADMIN remove o conector e os eventos dele; id inválido dá 404", async () => {
     logar(admin, org, "ADMIN");
-    const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para remover", tenantId: randomUUID() }));
+    const tenantId = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantId);
+    const criado = await rotaConectores.POST(pedido("POST", { tipo: "MICROSOFT", nome: "Para remover", tenantId }));
     const { id } = (await criado.json()) as { id: string };
     const quando = new Date();
     await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
@@ -256,6 +294,8 @@ describe("filtros da timeline no banco (issue #34)", () => {
 
   beforeAll(async () => {
     const base = new Date("2026-12-20T12:00:00Z");
+    const tenantOutro = randomUUID();
+    await autorizarIdentificador(dona, org, "MICROSOFT", tenantOutro);
     await comOrganizacao({ organizacaoId: org, operadorId: admin }, async (tx) => {
       const c = await tx.conta.findUniqueOrThrow({ where: { id: conta }, select: { conectorId: true, login: true } });
       await tx.$executeRaw`SELECT evento_garantir_particao(${base}::timestamptz)`;
@@ -270,7 +310,7 @@ describe("filtros da timeline no banco (issue #34)", () => {
         ],
       });
       // Mesmo UPN em outro tenant da organização: também NÃO é sobre a pessoa.
-      const outro = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Outro tenant", identificadorExterno: randomUUID() } });
+      const outro = await tx.conector.create({ data: { organizacaoId: org, tipo: "MICROSOFT", nome: "Outro tenant", identificadorExterno: tenantOutro } });
       await tx.evento.create({ data: { organizacaoId: org, conectorId: outro.id, contaId: null, idExterno: "f5", ocorridoEm: base, classeUid: 3001, atividade: "Update user", resultado: "SUCESSO", fonte: "ENTRA_AUDITORIA", alvo: c.login?.toLowerCase() ?? null, detalhes: { tipoAlvo: "User" } } });
     });
   });

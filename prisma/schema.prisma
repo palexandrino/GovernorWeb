@@ -21,6 +21,7 @@ model Organizacao {
 
   membros      Membro[]
   conectores   Conector[]
+  identificadoresAutorizados IdentificadorAutorizado[]
   pessoas      Pessoa[]
   auditorias   RegistroAuditoria[]
   eventos      Evento[]
@@ -74,6 +75,22 @@ model Membro {
   @@id([organizacaoId, operadorId])
   @@index([operadorId], map: "membro_operador_idx")
   @@map("membro")
+}
+
+/// Identificadores externos que o operador da plataforma autorizou para a organização (T38, #42).
+/// A aplicação só lê; quem escreve é a role dona (scripts/autorizar.ts).
+model IdentificadorAutorizado {
+  organizacaoId String     @map("organizacao_id") @db.Uuid
+  tipo          String
+  identificador String
+  autorizadoPor String     @map("autorizado_por")
+  motivo        String?
+  autorizadoEm  DateTime   @default(now()) @map("autorizado_em") @db.Timestamptz(6)
+  organizacao   Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+
+  @@id([tipo, identificador])
+  @@index([organizacaoId])
+  @@map("identificador_autorizado")
 }
 
 model Conector {

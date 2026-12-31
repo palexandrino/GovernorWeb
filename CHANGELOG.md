@@ -6,6 +6,31 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0-alpha.4] - 2026-12-31 — vários clientes na mesma instância
+
+### Adicionado
+- **Autorização de identificador externo pelo operador da plataforma** (#42): tabela `identificador_autorizado`, que só a role dona do banco escreve, e o script `npm run autorizar` (autorizar, listar e revogar, com registro na auditoria da organização). Guia na seção 3.1 do `docs/onboarding.md`.
+
+### Segurança
+- **T38 mitigado**: uma organização não cadastra mais o tenant, o domínio ou a organização do DevOps de outra na mesma instância.
+  - Trigger no banco recusa conector sem autorização para aquela organização. Vale para qualquer role e também na troca de identificador, de organização ou de configuração.
+  - A configuração que decide o ambiente lido também é conferida: no Google, o administrador delegado precisa ser do domínio autorizado; no Azure DevOps, o tenant do token precisa estar autorizado como MICROSOFT.
+  - Índice único global em `(tipo, lower(identificador_externo))`.
+  - A role da aplicação só lê as autorizações da própria organização e não escreve nenhuma.
+  - A API devolve a mesma mensagem genérica (403) exista ou não o identificador em outra organização, sem 409 que confirme a existência, e audita a tentativa (`CONECTOR_RECUSADO`).
+  - Coleta e teste de acesso conferem a autorização antes de pedir token e de novo na gravação, com o mesmo advisory lock da revogação: revogar interrompe as coletas, e os dados já coletados ficam.
+  - O script do operador valida o formato por tipo com as mesmas regras da API.
+- Migração cria a autorização dos conectores que já existem (para não interromper instalações em uso), lista essas autorizações para revisão e para com mensagem clara se o mesmo identificador estiver em duas organizações.
+- **Revisão de segurança independente antes da publicação**, com os achados corrigidos:
+  - configuração do conector (admin do Google, tenant do DevOps) fora do trigger;
+  - autorização retroativa sem aviso ao operador;
+  - tenant do DevOps sem autorização;
+  - script aceitando formatos que nunca casam com o cadastro;
+  - falha silenciosa ao auditar a recusa;
+  - testes frágeis em banco reaproveitado;
+  - janela entre a checagem e a gravação.
+- **Risco residual registrado (T38):** no Google, a autorização é por domínio, mas a leitura cobre o cliente Workspace inteiro. A conferência do `customerDomain` fica para uma próxima versão.
+
 ## [0.2.0-alpha.3] - 2026-12-31 — Google sem chave
 
 ### Adicionado

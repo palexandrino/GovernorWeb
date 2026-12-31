@@ -11,11 +11,8 @@ const MAX_TENTATIVAS = 4;
 const ESPERA_MAXIMA_MS = 30_000;
 const esperaPadrao = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Nome de organização do DevOps: letras, números e hífen (1 a 50), sem hífen nas pontas. */
-export function organizacaoDevOpsValida(nome: string): boolean {
-  // Sem quantificador aninhado (ReDoS): tamanho, alfabeto e pontas conferidos separadamente.
-  return nome.length >= 1 && nome.length <= 50 && /^[a-z0-9-]+$/i.test(nome) && !nome.startsWith("-") && !nome.endsWith("-");
-}
+import { organizacaoDevOpsValida } from "@/lib/conectores/identificador";
+export { organizacaoDevOpsValida };
 
 export interface OpcoesDevOps {
   organizacao: string;
