@@ -68,6 +68,8 @@ describe("token por service account (Google)", () => {
 
 describe("token do Google por federação, sem chave (#21)", () => {
   afterEach(() => {
+    delete process.env.IDENTITY_ENDPOINT;
+    delete process.env.IDENTITY_HEADER;
   });
   const SA = "gw@projeto.iam.gserviceaccount.com";
   const federada = {
@@ -150,6 +152,15 @@ describe("token do Google por federação, sem chave (#21)", () => {
       return new Response(null, { status: 302, headers: { location: "http://atacante.exemplo" } });
     }) as typeof fetch;
     await expect(obterTokenGoogle("admin@empresa-demo.com.br", federada, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: redireciona })).rejects.toThrow(/identidade gerenciada/);
+  });
+
+  it("recusa e-mail de service account fora do formato antes de montar a URL", async () => {
+    process.env.IDENTITY_ENDPOINT = "http://localhost:42356/msi/token";
+    process.env.IDENTITY_HEADER = "cabecalho-da-plataforma";
+    const { fetchFalso, chamadas } = criarFetchFalso(rotasFederacao);
+    const ruim = { ...federada, emailServiceAccount: "gw@projeto.iam.gserviceaccount.com/../x@y" };
+    await expect(obterTokenGoogle("admin@empresa-demo.com.br", ruim, criarFetchSomenteLeitura(fetchFalso), ESCOPOS_GOOGLE, { fetchIdentidade: identidade([]) })).rejects.toThrow(/formato/);
+    expect(chamadas.some((c) => c.url.includes("signJwt"))).toBe(false);
   });
 
   it("sem permissão de signJwt na service account, explica o que falta", async () => {
