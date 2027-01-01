@@ -290,7 +290,7 @@ async function main() {
       });
     }
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.3')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.4')`;
     return p;
   }, { timeoutMs: 120_000 }));
 

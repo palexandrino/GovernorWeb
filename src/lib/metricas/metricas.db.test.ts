@@ -22,6 +22,8 @@ const rotaTokens = await import("@/app/api/organizacao/tokens/route");
 const rotaToken = await import("@/app/api/organizacao/tokens/[id]/route");
 const rotaMetricas = await import("@/app/api/v1/metricas/route");
 const rotaCatalogo = await import("@/app/api/v1/metricas/catalogo/route");
+const rotaRevisoes = await import("@/app/api/v1/revisoes/route");
+const { hashRevisao } = await import("@/lib/revisao/api");
 const { hashMetrica } = await import("@/lib/metricas/calcular");
 const { zerar } = await import("@/lib/rate-limit");
 const { CATALOGO } = await import("@/lib/metricas/catalogo");
@@ -270,5 +272,36 @@ describe("API de métricas", () => {
     const [segundo] = await naOrganizacao<{ u: Date }>(admin, org, "SELECT ultimo_uso_em AS u FROM token_api WHERE id = $1", [t.id]);
     expect(primeiro?.u).toBeTruthy();
     expect(segundo?.u.getTime()).toBe(primeiro?.u.getTime());
+  });
+});
+
+describe("API de revisões de acesso (ponte com o GRCWeb)", () => {
+  it("sem token: 401; com token: só revisões encerradas, só agregados, hash conferível, e audita", async () => {
+    expect((await rotaRevisoes.GET(api(undefined, "/api/v1/revisoes"))).status).toBe(401);
+    // Revisão aberta pelo admin, decidida por outro admin e encerrada.
+    const [{ id } = { id: "" }] = await naOrganizacao<{ id: string }>(admin, org, "SELECT revisao_abrir('Semestral de admins', 'PRIVILEGIADAS', NULL, now() + interval '7 days') AS id");
+    const aberta = await naOrganizacao<{ id: string }>(admin, org, "SELECT revisao_abrir('Ainda aberta', 'PRIVILEGIADAS', NULL, now() + interval '7 days') AS id");
+    expect(aberta).toHaveLength(1);
+    await naOrganizacao(outroAdmin, org, "UPDATE revisao_item SET decisao = 'REVOGAR', justificativa = 'Saiu da equipe de identidade', decidida_por = $2 WHERE revisao_id = $1", [id, outroAdmin]);
+    await naOrganizacao(outroAdmin, org, "SELECT revisao_encerrar($1)", [id]);
+
+    const t = await criarToken();
+    const r = await rotaRevisoes.GET(api(t.token, "/api/v1/revisoes"));
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const corpo = (await r.json()) as { versao: string; revisoes: (Parameters<typeof hashRevisao>[0] & { hash: string })[] };
+    expect(corpo.revisoes.map((x) => x.id)).toEqual([id]);
+    const [rev] = corpo.revisoes;
+    expect(rev).toMatchObject({ escopo: "PRIVILEGIADAS", itens: 1, manter: 0, revogar: 1, semDecisao: 0, revogacoes: { aplicadas: 0, pendentes: 1, indeterminadas: 0 } });
+    const { hash, ...resto } = rev!;
+    expect(hashRevisao(resto)).toBe(hash);
+    expect(JSON.stringify(corpo)).not.toMatch(/Saiu da equipe|Global Administrator|@exemplo\.test|"adm"/);
+    const audit = await comOrganizacao({ organizacaoId: org, operadorId: admin }, (tx) => tx.registroAuditoria.findFirst({ where: { acao: "METRICAS_CONSULTADAS", alvoId: t.id }, orderBy: { seq: "desc" } }));
+    expect(audit).toMatchObject({ operadorId: null, detalhes: { token: t.prefixo, recurso: "revisoes", revisoes: 1 } });
+
+    // Outra organização não vê.
+    const tB = await criarToken(outroAdmin, orgB);
+    const corpoB = (await (await rotaRevisoes.GET(api(tB.token, "/api/v1/revisoes"))).json()) as { revisoes: unknown[] };
+    expect(corpoB.revisoes).toEqual([]);
   });
 });
