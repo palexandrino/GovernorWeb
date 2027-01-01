@@ -25,7 +25,7 @@ export function erroApi(mensagem: string, status: number, extra: Record<string, 
   return NextResponse.json({ erro: mensagem }, { status, headers: { ...CABECALHOS_API, ...extra } });
 }
 
-/** Por token: 30 consultas por hora (o GRCWeb sincroniza uma vez por dia, duas consultas). */
+/** Por token: 30 consultas por hora (o GRCWeb sincroniza uma vez por dia, até três consultas: catálogo, métricas e revisões). */
 export const LIMITE_TOKEN = { limite: 30, janelaMs: 60 * 60_000 };
 /**
  * Disjuntor global: 600 tokens bem formados e recusados pelo banco por minuto. Formato inválido

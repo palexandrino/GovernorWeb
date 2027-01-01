@@ -27,7 +27,7 @@ export async function listarRevisoes(tx: TransacaoOrganizacao, agora = new Date(
 }
 
 /** Estado atual (coleta mais recente) das contas, para conferir as revogações. */
-async function contasAtuais(tx: TransacaoOrganizacao, ids: string[]): Promise<Map<string, ContaAtual>> {
+export async function contasAtuais(tx: TransacaoOrganizacao, ids: string[]): Promise<Map<string, ContaAtual>> {
   const contas = [];
   // Em lotes: muitas revogações não estouram o limite de parâmetros da consulta.
   for (let i = 0; i < ids.length; i += 5000) {

@@ -45,6 +45,39 @@ Todas exigem `Authorization: Bearer <token>`. Token ausente, malformado, inexist
 
 Definição de cada métrica: código, título, descrição, unidade, direção (`menor_melhor` ou `maior_melhor`), limiar sugerido e referências (ISO/IEC 27001:2022, PCI DSS v4.0.1, CIS Controls v8.1, LGPD).
 
+### `GET /api/v1/revisoes`
+
+Revisões de acesso **encerradas** da organização do token, dos últimos 730 dias (até 100, as mais recentes primeiro), para o consumidor guardar como evidência de controles como ISO/IEC 27001 A.5.18 e PCI DSS 7.2.4. Mesmo token e mesmo limite da rota de métricas; cada consulta entra na trilha (`METRICAS_CONSULTADAS`, com `recurso: "revisoes"`).
+
+```json
+{
+  "versao": "1",
+  "geradoEm": "2027-01-01T12:00:00.000Z",
+  "revisoes": [
+    {
+      "id": "3d0c1f4e-…",
+      "nome": "Revisão semestral de contas privilegiadas (1º sem. 2027)",
+      "escopo": "PRIVILEGIADAS",
+      "conector": null,
+      "abertaEm": "2026-12-28T…",
+      "prazoEm": "2027-01-11T…",
+      "encerradaEm": "2027-01-10T…",
+      "itens": 9,
+      "manter": 5,
+      "revogar": 3,
+      "semDecisao": 1,
+      "revogacoes": { "aplicadas": 2, "pendentes": 1, "indeterminadas": 0 },
+      "hash": "…64 hex…"
+    }
+  ]
+}
+```
+
+- **Só agregados:** nenhum login, nome de pessoa, role ou motivo. O `nome` é o que o ADMIN deu à campanha: não ponha nome de pessoa nele.
+- `escopo`: `PRIVILEGIADAS`, `CONVIDADOS`, `CONECTOR` (com `conector`) ou `INATIVAS_90D`.
+- `revogacoes`: situação das revogações na coleta mais recente (ver [revisao-acesso.md](revisao-acesso.md)). Muda com as coletas; o `hash` também.
+- `hash`: SHA-256 do JSON canônico de `versao` + todos os campos da revisão menos o próprio `hash` (mesmo esquema das métricas). Não é assinatura.
+
 ## Catálogo `gw-metricas-v1`
 
 | Código | Unidade | Limiar sugerido | Referências |

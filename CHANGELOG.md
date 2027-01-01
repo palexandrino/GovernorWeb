@@ -6,6 +6,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0-alpha.4] - 2027-01-01 — revisões de acesso na ponte com o GRCWeb
+
+### Adicionado
+- `GET /api/v1/revisoes`: revisões de acesso encerradas da organização do token (últimos 730 dias, até 100), só com agregados: escopo, datas, contagens de decisão e situação das revogações na coleta mais recente. Cada revisão leva o hash SHA-256 do próprio conteúdo, no mesmo esquema das métricas. O GRCWeb (v0.10.0) usa para guardar a revisão como evidência dos controles de revisão de acesso. Documentação em `docs/api-metricas.md`.
+
+### Segurança
+- Mesmo token só leitura, mesmo limite e mesma trilha da rota de métricas (`METRICAS_CONSULTADAS`, com `recurso: "revisoes"`). Nenhum login, nome de pessoa, role ou motivo sai pela rota (teste de banco confere). A organização vem só do token.
+
 ## [0.3.0-alpha.3] - 2026-12-31 — revisão de acesso (Fase 1c)
 
 ### Adicionado
