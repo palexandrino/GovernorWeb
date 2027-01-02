@@ -2,6 +2,7 @@
  * Conector Google Workspace: diretório (usuários, grupos, roles de admin) e
  * relatórios de atividade (login e console de administração). Só GET.
  */
+import { coletarConfiguracaoGoogle } from "./configuracao";
 import {
   data,
   emailOuNulo,
@@ -14,6 +15,7 @@ import {
   type Snapshot,
   type ValorSimples,
   type DispositivoColetado,
+  type ConfiguracaoGoogle,
 } from "../tipos";
 
 export class ErroPermissaoGoogle extends Error {
@@ -35,6 +37,8 @@ const BASE = "https://admin.googleapis.com";
 export interface OpcoesClienteGoogle {
   token: () => Promise<string>;
   fetchImpl: typeof fetch;
+  /** Host da API (padrão: Admin SDK). A Policy API usa https://cloudidentity.googleapis.com. */
+  base?: string;
   maxPaginas?: number;
   esperar?: (ms: number) => Promise<void>;
 }
@@ -42,6 +46,7 @@ export interface OpcoesClienteGoogle {
 export function criarClienteGoogle(opcoes: OpcoesClienteGoogle) {
   const esperar = opcoes.esperar ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxPaginas = opcoes.maxPaginas ?? 200;
+  const base = opcoes.base ?? BASE;
 
   async function obter(url: string, recurso: string): Promise<Record<string, unknown>> {
     for (let tentativa = 1; ; tentativa++) {
@@ -63,7 +68,7 @@ export function criarClienteGoogle(opcoes: OpcoesClienteGoogle) {
     for (let pagina = 0; ; pagina++) {
       if (pagina >= maxPaginas) throw new ErroGoogle(`${recurso} (limite de ${maxPaginas} páginas)`, 0);
       const separador = caminho.includes("?") ? "&" : "?";
-      const url = `${BASE}${caminho}${token ? `${separador}pageToken=${encodeURIComponent(token)}` : ""}`;
+      const url = `${base}${caminho}${token ? `${separador}pageToken=${encodeURIComponent(token)}` : ""}`;
       const json = await obter(url, recurso);
       // eslint-disable-next-line security/detect-object-injection -- `chave` é constante do chamador
       const lista = json[chave];
@@ -74,7 +79,7 @@ export function criarClienteGoogle(opcoes: OpcoesClienteGoogle) {
   }
 
   /** Uma leitura só (sem paginar): usada no teste de acesso do conector. */
-  const obterUm = (caminho: string, recurso: string) => obter(`${BASE}${caminho}`, recurso);
+  const obterUm = (caminho: string, recurso: string) => obter(`${base}${caminho}`, recurso);
   return { listar, obterUm };
 }
 
@@ -189,6 +194,8 @@ export async function coletarGoogle(
     maxGruposComMembros?: number;
     /** Cliente com o token dos escopos de devices (pedido à parte; falha vira aviso). */
     clienteDispositivos?: () => ClienteGoogle;
+    /** Cliente da Policy API com o token do escopo de políticas (M7; falha vira aviso). */
+    clientePoliticas?: () => ClienteGoogle;
   },
 ): Promise<Snapshot> {
   const avisos: string[] = [];
@@ -363,6 +370,25 @@ export async function coletarGoogle(
     }
   }
 
+  // M7: configuração de segurança do Workspace pela Policy API (token e escopo próprios).
+  let configuracao: ConfiguracaoGoogle | undefined;
+  if (opcoes.clientePoliticas) {
+    try {
+      configuracao = await coletarConfiguracaoGoogle(opcoes.clientePoliticas());
+    } catch (erro) {
+      if (erro instanceof ErroPermissaoGoogle || (erro instanceof Error && erro.name === "ErroToken")) {
+        avisos.push("configuração do Workspace: escopo da Policy API não autorizado na delegação (ou o administrador delegado não é super administrador)");
+      } else if (erro instanceof ErroGoogle && (erro.status === 400 || erro.status === 404)) {
+        avisos.push("configuração do Workspace: Policy API indisponível no domínio");
+      } else {
+        throw erro;
+      }
+      // Sem leitura nesta coleta: o retrato vira "não lido" (regras não avaliadas, constatações abertas
+      // preservadas) em vez de continuar valendo o da coleta anterior como se fosse atual.
+      configuracao = { fonte: "GOOGLE", politicas: null };
+    }
+  }
+
   return {
     contas,
     grupos,
@@ -370,6 +396,7 @@ export async function coletarGoogle(
     licencas: [],
     eventos,
     dispositivos,
+    configuracao,
     origensDispositivoLidas: dispositivos ? ["GOOGLE_MOVEL", "GOOGLE_CHROMEOS"] : undefined,
     ...(rolesLidas && atribuicoesLidas ? {} : { atribuicoesNaoLidas: ["ATIVA" as const] }),
     avisos,

@@ -6,6 +6,23 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.4.0-alpha.1] - 2027-01-02 — postura de configuração do Microsoft 365 e do Google Workspace (Fase 1d)
+
+### Adicionado
+- **Postura de configuração (M7), pelos baselines CISA SCuBA:** além das contas, o GovernorWeb passa a avaliar como o tenant está configurado. São 23 regras, cada uma com a referência do baseline e a recomendação:
+  - **Microsoft 365 / Entra ID (15):** autenticação legada não bloqueada (MS.AAD.1.1), MFA não exigido para todos (3.2), MFA resistente a phishing não exigido (3.1) e não exigido para Global Admin (3.6), SMS/voz/e-mail habilitados (3.5v2), migração de métodos incompleta (3.4), fluxo de código de dispositivo liberado (3.9), risco alto de usuário e de login não bloqueados (MS.AAD.2), usuários registrando apps (5.1) e consentindo (5.2), sem fluxo de consentimento do administrador (5.3), donos de grupo consentindo (5.4), senha que expira (6.1), convidado com acesso de membro (8.1) e todos podendo convidar (8.2).
+  - **Google Workspace (8):** 2SV não imposta (GWS.COMMONCONTROLS.1.1, avaliada por OU e grupo), 2SV sem chave de segurança ou passkey, confiança no dispositivo (1.5), sessão longa, senha fraca, recuperação de conta de super administrador, apps menos seguros e apps de terceiros não configurados com acesso aos dados.
+- Coleta da configuração: no Microsoft, padrões de segurança, acesso condicional, política de autorização, fluxo de consentimento, métodos de autenticação e domínios; no Google, a Cloud Identity Policy API com token e escopo próprios. Cada parte é independente: a que falhar não derruba as outras nem a coleta de identidade.
+- Tabela `configuracao_tenant` (retrato da última coleta por conector) com RLS (FORCE).
+- Tela de postura com um placar SCuBA por tenant (conformes, não avaliadas e constatações por severidade) e as constatações de configuração junto das de identidade, com filtro por regra.
+- Permissões novas, todas de leitura e documentadas em `docs/permissions.md`: `Policy.Read.All` e `Domain.Read.All` no Graph; `cloud-identity.policies.readonly` no Google (exige super administrador e a Cloud Identity API ativada no projeto).
+
+### Segurança
+- Regra sem dado (permissão retirada, licença faltando, admin que não é super administrador) fica **não avaliada**, nunca conforme, e a constatação aberta daquela regra não é dada como resolvida. Sem ler o acesso condicional, MFA básico e legado só contam como cumpridos com os padrões de segurança ligados.
+- Só política ativa, para todos os usuários e todos os apps, cumpre; modo relatório aparece como "em preparação". No Google, a política do administrador prevalece sobre a padrão do sistema no mesmo alvo, e uma OU filha que desliga a 2SV gera constatação própria.
+- O retrato não identifica ninguém: das exclusões do acesso condicional guarda só a contagem; do Google, só os tipos usados e valores simples, com identificadores validados e texto truncado; limite de 1 MB por conector no banco.
+- Ameaça T48 no modelo de ameaças. Todo o desenvolvimento e os testes usam só tenants fictícios; a validação em tenant de laboratório fica para a issue #33.
+
 ## [0.3.0-alpha.5] - 2027-01-01 — integrações de saída (Fase 1c)
 
 ### Adicionado

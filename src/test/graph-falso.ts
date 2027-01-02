@@ -31,6 +31,29 @@ export const GA = "62e90394-69f5-4237-9190-012177145e10";
 export const emDias = (d: number) => new Date(AGORA.getTime() + d * 86_400_000).toISOString();
 
 export const rotasMicrosoft: Rotas = {
+  // M7: configuração do tenant fictício — padrões de segurança desligados, acesso condicional com MFA
+  // para todos (sem força resistente a phishing) e bloqueio de legado, SMS habilitado, usuários
+  // registram apps e consentem, sem fluxo de consentimento, senha do domínio expirando em 90 dias.
+  "GET graph.microsoft.com/v1.0/policies/identitySecurityDefaultsEnforcementPolicy": { corpo: { isEnabled: false } },
+  "GET graph.microsoft.com/v1.0/identity/conditionalAccess/policies": {
+    corpo: {
+      value: [
+        { id: "ca-mfa", displayName: "MFA para todos", state: "enabled", conditions: { users: { includeUsers: ["All"], excludeUsers: ["conta-emergencia"] }, applications: { includeApplications: ["All"] }, clientAppTypes: ["all"] }, grantControls: { builtInControls: ["mfa"] } },
+        { id: "ca-legado", displayName: "Bloquear autenticação legada", state: "enabled", conditions: { users: { includeUsers: ["All"] }, applications: { includeApplications: ["All"] }, clientAppTypes: ["exchangeActiveSync", "other"] }, grantControls: { builtInControls: ["block"] } },
+        { id: "ca-relatorio", displayName: "Admins com chave (só relatório)", state: "enabledForReportingButNotEnforced", conditions: { users: { includeRoles: ["62e90394-69f5-4237-9190-012177145e10"] }, applications: { includeApplications: ["All"] } }, grantControls: { authenticationStrength: { id: "00000000-0000-0000-0000-000000000004" } } },
+      ],
+    },
+  },
+  "GET graph.microsoft.com/v1.0/policies/authorizationPolicy": {
+    corpo: { allowInvitesFrom: "everyone", guestUserRoleId: "10dae51f-b6af-4016-8d66-8c2a99b929b3", defaultUserRolePermissions: { allowedToCreateApps: true, permissionGrantPoliciesAssigned: ["ManagePermissionGrantsForSelf.microsoft-user-default-low"] } },
+  },
+  "GET graph.microsoft.com/v1.0/policies/adminConsentRequestPolicy": { corpo: { isEnabled: false } },
+  "GET graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy": {
+    corpo: { policyMigrationState: "migrationInProgress", authenticationMethodConfigurations: [{ id: "Fido2", state: "enabled" }, { id: "Sms", state: "enabled" }, { id: "Voice", state: "disabled" }, { id: "Email", state: "disabled" }] },
+  },
+  "GET graph.microsoft.com/v1.0/domains": {
+    corpo: { value: [{ id: "contoso-ficticio.onmicrosoft.com", isVerified: true, authenticationType: "Managed", passwordValidityPeriodInDays: 90 }, { id: "nao-verificado.exemplo", isVerified: false, authenticationType: "Managed", passwordValidityPeriodInDays: 90 }] },
+  },
   // Fase 1b: aplicativos (só metadados das credenciais) e devices — tudo fictício
   "GET graph.microsoft.com/v1.0/applications": {
     corpo: {
@@ -207,6 +230,23 @@ export const rotasDevOps: Rotas = {
 };
 
 export const rotasGoogle: Rotas = {
+  // M7: políticas fictícias do Workspace — 2SV imposta na raiz, mas aceitando qualquer método (ALL), com
+  // confiança no dispositivo, sessão de 24 h, senha de 8 caracteres e recuperação de super admin ligada.
+  "GET cloudidentity.googleapis.com/v1/policies": {
+    corpo: {
+      policies: [
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.two_step_verification_enforcement", value: { enforcedFrom: "2026-01-01T00:00:00Z" } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.two_step_verification_enforcement_factor", value: { allowedSignInFactorSet: "ALL" } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.two_step_verification_device_trust", value: { allowTrustingDevice: true } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.session_controls", value: { webSessionDuration: "86400s" } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.password", value: { minimumLength: 8, allowedStrength: "STRONG", enforceRequirementsAtLogin: true, allowReuse: false, expirationDuration: "0s" } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.super_admin_account_recovery", value: { enableAccountRecovery: true } } },
+        { type: "SYSTEM", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/security.less_secure_apps", value: { allowLessSecureApps: false } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/api_controls.unconfigured_third_party_apps", value: { accessLevel: "BLOCK_ALL" } } },
+        { type: "ADMIN", policyQuery: { orgUnit: "orgUnits/raiz-ficticia" }, setting: { type: "settings/gmail.mail_delegation", value: { enableMailDelegation: true } } },
+      ],
+    },
+  },
   "GET admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/mobile": {
     corpo: { mobiledevices: [{ resourceId: "mob-1", model: "Pixel 8", os: "Android 15", type: "ANDROID", status: "APPROVED", lastSync: emDias(-2), email: ["Ana.Souza@empresa-demo.com.br"], encryptionStatus: "Encrypted" }] },
   },

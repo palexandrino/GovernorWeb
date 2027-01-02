@@ -234,6 +234,22 @@ async function main() {
     aplicativos: aplicativosMs,
     dispositivos: dispositivosMs,
     avisos: [],
+    // Configuração fictícia do tenant (M7): MFA para todos e legado bloqueado, mas a exigência de chave
+    // para admins ainda em modo relatório, SMS habilitado e consentimento de usuário liberado.
+    configuracao: {
+      fonte: "MICROSOFT",
+      padroesSeguranca: false,
+      acessoCondicional: [
+        { id: "ca-1", nome: "MFA para todos", estado: "enabled", todosUsuarios: true, rolesIncluidas: [], exclusoes: 1, todosApps: true, clientesLegados: false, bloqueia: false, exigeMfa: true, forcaAutenticacao: null, fluxoCodigoDispositivo: false, riscoUsuario: [], riscoLogin: [] },
+        { id: "ca-2", nome: "Bloquear autenticação legada", estado: "enabled", todosUsuarios: true, rolesIncluidas: [], exclusoes: 1, todosApps: true, clientesLegados: true, bloqueia: true, exigeMfa: false, forcaAutenticacao: null, fluxoCodigoDispositivo: false, riscoUsuario: [], riscoLogin: [] },
+        { id: "ca-3", nome: "Chave de segurança para administradores (piloto)", estado: "enabledForReportingButNotEnforced", todosUsuarios: false, rolesIncluidas: [GA], exclusoes: 0, todosApps: true, clientesLegados: false, bloqueia: false, exigeMfa: false, forcaAutenticacao: "00000000-0000-0000-0000-000000000004", fluxoCodigoDispositivo: false, riscoUsuario: [], riscoLogin: [] },
+      ],
+      autorizacao: { usuariosCriamApps: false, politicasConsentimento: ["ManagePermissionGrantsForSelf.microsoft-user-default-low"], convitesDe: "adminsAndGuestInviters", papelConvidado: "10dae51f-b6af-4016-8d66-8c2a99b929b3" },
+      fluxoConsentimentoAdmin: true,
+      metodos: [{ id: "Fido2", habilitado: true }, { id: "MicrosoftAuthenticator", habilitado: true }, { id: "Sms", habilitado: true }],
+      migracaoMetodos: "migrationComplete",
+      dominios: [{ nome: dom, verificado: true, federado: false, validadeSenhaDias: 2_147_483_647 }],
+    },
   };
   const snapGg: Snapshot = {
     contas: pessoasGoogle.map((p) => conta(p, true)),
@@ -246,6 +262,22 @@ async function main() {
     ],
     dispositivos: dispositivosGoogle,
     avisos: [],
+    // Configuração fictícia do Workspace (M7): 2SV imposta na raiz, mas não na OU de terceiros, sem
+    // exigir chave e com confiança no dispositivo; senha de 10 caracteres.
+    configuracao: {
+      fonte: "GOOGLE",
+      politicas: [
+        { tipo: "security.two_step_verification_enforcement", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { enforcedFrom: "2026-03-01T00:00:00Z" } },
+        { tipo: "security.two_step_verification_enforcement", unidade: "orgUnits/terceiros", grupo: null, sistema: false, valor: {} },
+        { tipo: "security.two_step_verification_enforcement_factor", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { allowedSignInFactorSet: "NO_TELEPHONY" } },
+        { tipo: "security.two_step_verification_device_trust", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { allowTrustingDevice: true } },
+        { tipo: "security.session_controls", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { webSessionDuration: "43200s" } },
+        { tipo: "security.password", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { minimumLength: 10, allowedStrength: "STRONG", enforceRequirementsAtLogin: true, allowReuse: false, expirationDuration: "0s" } },
+        { tipo: "security.super_admin_account_recovery", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { enableAccountRecovery: false } },
+        { tipo: "security.less_secure_apps", unidade: "orgUnits/empresa-demo", grupo: null, sistema: true, valor: { allowLessSecureApps: false } },
+        { tipo: "api_controls.unconfigured_third_party_apps", unidade: "orgUnits/empresa-demo", grupo: null, sistema: false, valor: { accessLevel: "ALLOW_SIGN_IN_ONLY" } },
+      ],
+    },
   };
 
   // Coleta anterior do Entra (linha de base do drift): o Bruno ainda tinha MFA e não era User

@@ -37,7 +37,7 @@ No tenant onde o GovernorWeb "mora" (pode ser o próprio lab):
 2. Nome: `GovernorWeb (lab)`. Tipo de conta: **Accounts in any organizational directory (multitenant)**. Sem redirect URI.
 3. **Certificates & secrets > Certificates > Upload certificate**: envie `gw-ms.crt`. Não crie client secret.
 4. **API permissions > Add a permission > Microsoft Graph > Application permissions**. Adicione as da tabela de [permissions.md](permissions.md#microsoft-graph-permissões-de-aplicação):
-   `User.Read.All`, `Group.Read.All`, `RoleManagement.Read.Directory`, `AuditLog.Read.All`, `Organization.Read.All`, `Application.Read.All`, `Device.Read.All` e, se quiser, `RoleEligibilitySchedule.Read.Directory` (P2) e `DeviceManagementManagedDevices.Read.All` (Intune).
+   `User.Read.All`, `Group.Read.All`, `RoleManagement.Read.Directory`, `AuditLog.Read.All`, `Organization.Read.All`, `Application.Read.All`, `Device.Read.All`, `Policy.Read.All`, `Domain.Read.All` e, se quiser, `RoleEligibilitySchedule.Read.Directory` (P2) e `DeviceManagementManagedDevices.Read.All` (Intune).
 5. Anote o **Application (client) ID**.
 
 Não é preciso clicar em "Grant admin consent" aqui: o consentimento é dado pelo link do conector (passo 3), no tenant monitorado.
@@ -71,10 +71,12 @@ No Admin Console: **Segurança > Acesso e controle de dados > Controles de API >
 - Escopos (separados por vírgula):
 
 ```text
-https://www.googleapis.com/auth/admin.directory.user.readonly,https://www.googleapis.com/auth/admin.directory.group.readonly,https://www.googleapis.com/auth/admin.directory.group.member.readonly,https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly,https://www.googleapis.com/auth/admin.reports.audit.readonly,https://www.googleapis.com/auth/admin.directory.device.mobile.readonly,https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly
+https://www.googleapis.com/auth/admin.directory.user.readonly,https://www.googleapis.com/auth/admin.directory.group.readonly,https://www.googleapis.com/auth/admin.directory.group.member.readonly,https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly,https://www.googleapis.com/auth/admin.reports.audit.readonly,https://www.googleapis.com/auth/admin.directory.device.mobile.readonly,https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly,https://www.googleapis.com/auth/cloud-identity.policies.readonly
 ```
 
-Os dois últimos (devices) são opcionais e usam token separado: sem eles a identidade é coletada e o inventário de devices fica de fora, com aviso.
+Os dois de devices (`device.mobile` e `device.chromeos`) são opcionais e usam token separado: sem eles a identidade é coletada e o inventário de devices fica de fora, com aviso.
+
+O último (`cloud-identity.policies.readonly`, postura do Workspace) também é opcional e tem token próprio. Para funcionar, a **Cloud Identity API** precisa estar ativada no projeto do Google Cloud da service account e o administrador informado no conector precisa ser **super administrador** (exigência do Google para a Policy API). Sem isso, as regras de configuração do Google aparecem como não avaliadas.
 
 ### 2.3 Configurar o coletor (só local, com chave)
 

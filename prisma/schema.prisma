@@ -129,6 +129,7 @@ model Conector {
   constatacoes Constatacao[]
   deteccoes    Deteccao[]
   mudancas     Mudanca[]
+  configuracaoTenant ConfiguracaoTenant?
 
   @@unique([organizacaoId, tipo, identificadorExterno])
   @@unique([organizacaoId, id])
@@ -646,4 +647,19 @@ model RevisaoItem {
   @@unique([revisaoId, contaId])
   @@index([organizacaoId, revisaoId])
   @@map("revisao_item")
+}
+
+/// Retrato da configuração de segurança do tenant (M7, v0.4.0-alpha.1): o mais recente por conector,
+/// lido só com GET. Alimenta as regras de postura SCuBA (src/lib/postura/tenant.ts). Sem dado pessoal.
+model ConfiguracaoTenant {
+  organizacaoId String   @map("organizacao_id") @db.Uuid
+  conectorId    String   @map("conector_id") @db.Uuid
+  fonte         String
+  dados         Json
+  coletadaEm    DateTime @map("coletada_em") @db.Timestamptz(6)
+
+  conector Conector @relation(fields: [organizacaoId, conectorId], references: [organizacaoId, id], onDelete: Cascade)
+
+  @@id([organizacaoId, conectorId])
+  @@map("configuracao_tenant")
 }

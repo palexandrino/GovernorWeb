@@ -7,7 +7,7 @@ import type { CredencialGoogle } from "../credenciais";
 import { assinarNoGoogle, tokenDaIdentidadeGerenciada, trocarNoSts } from "./federacao";
 import { ErroToken, type TokenAcesso } from "../microsoft/token";
 
-export { ESCOPOS_DISPOSITIVOS_GOOGLE, ESCOPOS_GOOGLE } from "./escopos";
+export { ESCOPOS_DISPOSITIVOS_GOOGLE, ESCOPOS_GOOGLE, ESCOPOS_POLITICAS_GOOGLE } from "./escopos";
 import { ESCOPOS_GOOGLE } from "./escopos";
 
 const ENDPOINT = "https://oauth2.googleapis.com/token";

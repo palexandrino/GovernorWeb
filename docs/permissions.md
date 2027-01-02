@@ -17,8 +17,10 @@ Regra geral: **só leitura**. Nenhuma permissão listada permite criar, alterar 
 | `Application.Read.All` | Registros de aplicativo e service principals: nome, donos e **metadados** das credenciais (tipo, nome, início, fim). O Graph não devolve o valor de segredos e devolve o `key` dos certificados como nulo em listagens; mesmo assim, o coletor só copia tipo, nome, início e fim (descarta `key` e o `hint` dos segredos), com teste garantindo isso | M11 | Idem |
 | `Device.Read.All` | Devices do Entra ID (sistema, tipo de vínculo, conformidade, último login) e donos registrados | M13 | Idem |
 | `DeviceManagementManagedDevices.Read.All` | Devices do Intune: criptografia, estado de conformidade e último sync (opcional; exige licença Intune) | M13 | Idem |
+| `Policy.Read.All` | Configuração de segurança do tenant (v0.4.0-alpha.1): padrões de segurança, políticas de acesso condicional (nome, estado, alvos e controles; de usuários, grupos e contas excluídos guarda só a **contagem**), política de autorização (registro de apps, consentimento, convites e papel de convidado), fluxo de consentimento do administrador e política de métodos de autenticação. Só leitura: a permissão não altera política nenhuma | M7 | Idem |
+| `Domain.Read.All` | Domínios do tenant: verificado, federado e validade da senha, para a regra de expiração de senha (v0.4.0-alpha.1) | M7 | Idem |
 
-Sem a licença P1/P2 (ou sem Intune), as partes que dependem dela não são coletadas e aparecem como aviso no resumo da coleta; o restante segue normalmente. O app usa **certificado** (sem client secret): o administrador do tenant aprova o consentimento pelo link do cartão do conector.
+Sem a licença P1/P2 (ou sem Intune), as partes que dependem dela não são coletadas e aparecem como aviso no resumo da coleta; o restante segue normalmente. O mesmo vale para a configuração do tenant (M7): cada parte (acesso condicional, autorização, métodos, domínios...) sem permissão vira aviso e as regras dela ficam **não avaliadas** na tela de postura — nunca "conformes" por falta de dado, e a constatação que já estava aberta continua aberta. O app usa **certificado** (sem client secret): o administrador do tenant aprova o consentimento pelo link do cartão do conector.
 
 ## Azure (RBAC)
 
@@ -48,8 +50,11 @@ Não são tenants monitorados: são os sistemas para onde o GovernorWeb avisa. N
 | `admin.reports.audit.readonly` | Atividade de login e do console de administração (timeline) | M3 | Idem |
 | `admin.directory.device.mobile.readonly` | Devices móveis (modelo, sistema, criptografia, último sync, e-mail do usuário) | M13 | Idem |
 | `admin.directory.device.chromeos.readonly` | Chromebooks (modelo, versão, último sync, usuário anotado) | M13 | Idem |
+| `cloud-identity.policies.readonly` | Configuração de segurança do Workspace pela Policy API (v0.4.0-alpha.1): imposição da 2SV e métodos permitidos, confiança no dispositivo, senha, duração da sessão, recuperação de conta de super administrador, apps menos seguros e apps de terceiros não configurados. Guarda só os tipos usados pelas regras e só valores simples | M7 | Idem |
 
 Os dois escopos de devices usam um **token separado**, pedido com os dois juntos: se algum deles não for autorizado na delegação, a coleta de identidade segue normal e o inventário de devices inteiro fica de fora, com aviso no resumo (o que já estava salvo não é apagado). A leitura pede só os campos usados (`fields=`): IMEI, número de série, MAC e apps instalados não são trafegados.
+
+O escopo da Policy API também usa **token próprio**: sem ele (ou se o administrador delegado não for **super administrador**, exigência do Google para essa API), a coleta segue, as regras de configuração do Google ficam não avaliadas e o resumo mostra um aviso.
 
 A delegação usa um administrador do domínio informado no conector (`sub` do token) apenas para ler; nenhum escopo permite escrita.
 

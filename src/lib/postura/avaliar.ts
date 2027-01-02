@@ -7,6 +7,8 @@ import type { TransacaoOrganizacao } from "@/lib/db/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { avaliarPostura, avaliarRecursos } from "./regras";
 import { constatacoesDevOps } from "@/lib/identidade/devops-entra";
+import { avaliarTenants } from "./tenant";
+import type { ConfiguracaoTenant } from "@/lib/coleta/tipos";
 
 /** Valores de `clientAppUsed` do Entra que indicam autenticação legada (básica). */
 export const CLIENTES_LEGADOS = [
@@ -75,6 +77,10 @@ export async function recalcularPostura(
     },
   });
 
+  // M7: configuração de cada tenant (retrato mais recente por conector).
+  const retratos = await tx.configuracaoTenant.findMany({ select: { conectorId: true, dados: true } });
+  const tenant = avaliarTenants(retratos.map((x) => ({ conectorId: x.conectorId, dados: x.dados as unknown as ConfiguracaoTenant })), agora);
+
   const calculadas = [
     ...avaliarPostura(
       contas.map((c) => ({ ...c, conectorTipo: c.conector.tipo, licencas: c._count.licencas, loginsLegados: legadosPorConta.get(c.id) ?? 0, conflitoUnificacao: contasEmConflito.has(c.id) })),
@@ -86,6 +92,7 @@ export async function recalcularPostura(
       agora,
     ),
     ...(await constatacoesDevOps(tx)),
+    ...tenant.constatacoes,
   ];
 
   for (const k of calculadas) {
@@ -116,8 +123,10 @@ export async function recalcularPostura(
   }
 
   const atuais = new Set(calculadas.map((k) => `${k.regra}|${k.chave}`));
-  const abertas = await tx.constatacao.findMany({ where: { resolvidaEm: null }, select: { id: true, regra: true, chave: true } });
-  const resolver = abertas.filter((a) => !atuais.has(`${a.regra}|${a.chave}`)).map((a) => a.id);
+  // Regra de tenant não avaliada (parte do retrato sem permissão ou licença): a constatação aberta fica.
+  const naoAvaliadas = new Set(tenant.naoAvaliadas.map((n) => `${n.regra}|${n.conectorId}`));
+  const abertas = await tx.constatacao.findMany({ where: { resolvidaEm: null }, select: { id: true, regra: true, chave: true, conectorId: true } });
+  const resolver = abertas.filter((a) => !atuais.has(`${a.regra}|${a.chave}`) && !naoAvaliadas.has(`${a.regra}|${a.conectorId}`)).map((a) => a.id);
   if (resolver.length) await tx.constatacao.updateMany({ where: { id: { in: resolver } }, data: { resolvidaEm: agora } });
 
   return { abertas: calculadas.length, resolvidas: resolver.length };
