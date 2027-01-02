@@ -67,6 +67,18 @@ param alertaWebhookUrl string = ''
 @description('Chave da assinatura HMAC dos alertas (opcional, recomendada).')
 param alertaWebhookSegredo string = ''
 
+@secure()
+@description('Senha SMTP do canal de e-mail (opcional). Só o coletor lê.')
+param alertaEmailSenha string = ''
+
+@secure()
+@description('Token de API do Jira (opcional). Só o coletor lê.')
+param alertaJiraToken string = ''
+
+@secure()
+@description('Senha do usuário de integração do ServiceNow (opcional). Só o coletor lê.')
+param alertaServiceNowSenha string = ''
+
 var comColetor = !empty(coletorPrincipalId)
 var comMicrosoft = comColetor && !empty(msClientId)
 var comGoogle = comColetor && !empty(googleSaEmail)
@@ -187,6 +199,29 @@ resource segredoAlertaChave 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if 
   properties: { value: alertaWebhookSegredo }
 }
 
+// Credenciais das outras integrações de saída (v0.3.0-alpha.5): só o coletor lê, nunca o banco.
+var comEmailSenha = comColetor && !empty(alertaEmailSenha)
+var comJiraToken = comColetor && !empty(alertaJiraToken)
+var comServiceNowSenha = comColetor && !empty(alertaServiceNowSenha)
+
+resource segredoEmailSenha 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comEmailSenha) {
+  parent: cofre
+  name: 'gw-alerta-email-senha'
+  properties: { value: alertaEmailSenha }
+}
+
+resource segredoJiraToken 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comJiraToken) {
+  parent: cofre
+  name: 'gw-alerta-jira-token'
+  properties: { value: alertaJiraToken }
+}
+
+resource segredoServiceNowSenha 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (comServiceNowSenha) {
+  parent: cofre
+  name: 'gw-alerta-servicenow-senha'
+  properties: { value: alertaServiceNowSenha }
+}
+
 // ─── Quem lê o quê (Key Vault Secrets User no escopo de cada segredo) ─────────
 
 var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
@@ -208,7 +243,10 @@ var segredosColetor = concat(
   comGoogle ? ['gw-google-sa-email'] : [],
   comGoogleChave ? ['gw-google-sa-key-pem'] : [],
   comAlerta ? ['gw-alerta-webhook-url'] : [],
-  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : []
+  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : [],
+  comEmailSenha ? ['gw-alerta-email-senha'] : [],
+  comJiraToken ? ['gw-alerta-jira-token'] : [],
+  comServiceNowSenha ? ['gw-alerta-servicenow-senha'] : []
 )
 
 resource refWeb 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = [
@@ -247,7 +285,7 @@ resource acessoColetor 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
       principalType: 'ServicePrincipal'
       roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
     }
-    dependsOn: [databaseUrlColetor, segredoMsClientId, segredoMsCert, segredoMsKey, segredoGoogleEmail, segredoGoogleKey]
+    dependsOn: [databaseUrlColetor, segredoMsClientId, segredoMsCert, segredoMsKey, segredoGoogleEmail, segredoGoogleKey, segredoAlertaUrl, segredoAlertaChave, segredoEmailSenha, segredoJiraToken, segredoServiceNowSenha]
   }
 ]
 

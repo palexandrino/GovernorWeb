@@ -10,6 +10,15 @@ import AcessoTimeline from "./AcessoTimeline";
 import TokensApi, { type TokenListado } from "./TokensApi";
 import { resumoAlertas } from "@/lib/drift/consulta";
 
+const ROTULO_CANAL = new Map([
+  ["WEBHOOK", "Webhook"],
+  ["EMAIL", "E-mail"],
+  ["SENTINEL", "Microsoft Sentinel"],
+  ["SYSLOG", "Syslog (CEF)"],
+  ["JIRA", "Jira"],
+  ["SERVICENOW", "ServiceNow"],
+]);
+
 export const metadata: Metadata = { title: "Configurações · GovernorWeb" };
 
 const ANCORA = new Map<SituacaoAncora, { rotulo: string; classe?: string; texto: string }>(Object.entries({
@@ -54,7 +63,8 @@ export default async function Configuracoes() {
       alertas: await resumoAlertas(tx),
     };
   });
-  const totalAlertas = [...alertas.porEstado.values()].reduce((a, b) => a + b, 0);
+  const totalAlertas = alertas.reduce((a, c) => a + c.enviados + c.pendentes + c.desistidos, 0);
+  const algumDesistido = alertas.some((c) => c.desistidos > 0);
   const agora = new Date();
   const tokensListados: TokenListado[] = tokens.map((t) => ({
     id: t.id,
@@ -126,18 +136,41 @@ export default async function Configuracoes() {
         </p>
       </Cartao>
 
-      <Cartao titulo="Alertas por webhook" acao={totalAlertas ? <Selo classe={alertas.porEstado.get("FALHOU") ? CLASSE_LACUNA.get("CRITICO") : CLASSE_LACUNA.get("OK")}>{alertas.porEstado.get("FALHOU") ? "Há alertas que não chegaram" : "Entregando"}</Selo> : <Selo>Sem alertas na fila</Selo>}>
-        {totalAlertas ? (
-          <dl className="grid gap-3 text-sm sm:grid-cols-4">
-            <div><dt className="text-xs text-slate-500">Enviados (30 dias)</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("ENVIADO") ?? 0}</dd></div>
-            <div><dt className="text-xs text-slate-500">Aguardando nova tentativa</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("PENDENTE") ?? 0}</dd></div>
-            <div><dt className="text-xs text-slate-500">Desistidos (5 tentativas)</dt><dd className="tabular-nums text-slate-200">{alertas.porEstado.get("FALHOU") ?? 0}</dd></div>
-            <div><dt className="text-xs text-slate-500">Último envio</dt><dd className="text-slate-200">{alertas.ultimoEnviado ? dataHora(alertas.ultimoEnviado) : "—"}</dd></div>
-          </dl>
+      <Cartao titulo="Alertas e integrações de saída" acao={totalAlertas ? <Selo classe={algumDesistido ? CLASSE_LACUNA.get("CRITICO") : CLASSE_LACUNA.get("OK")}>{algumDesistido ? "Há alertas que não chegaram" : "Entregando"}</Selo> : <Selo>Sem alertas na fila</Selo>}>
+        {alertas.length ? (
+          <div className="overflow-x-auto">
+            <p className="mb-2 text-xs text-slate-500">Últimos 30 dias. Um alerta desiste depois de 5 tentativas, e expira se passar 24 horas sem entrega.</p>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-slate-500">
+                  <th className="py-2 pr-4 font-normal">Canal</th>
+                  <th className="py-2 pr-4 font-normal">Enviados</th>
+                  <th className="py-2 pr-4 font-normal">Em nova tentativa</th>
+                  <th className="py-2 pr-4 font-normal">Desistidos</th>
+                  <th className="py-2 pr-4 font-normal">Último envio</th>
+                  <th className="py-2 font-normal">Último erro</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {alertas.map((c) => (
+                  <tr key={c.canal}>
+                    <td className="whitespace-nowrap py-2 pr-4 text-slate-200">{ROTULO_CANAL.get(c.canal) ?? c.canal}</td>
+                    <td className="py-2 pr-4 tabular-nums text-slate-200">{c.enviados}</td>
+                    <td className="py-2 pr-4 tabular-nums text-slate-200">{c.pendentes}</td>
+                    <td className={`py-2 pr-4 tabular-nums ${c.desistidos ? "text-red-300" : "text-slate-200"}`}>{c.desistidos}</td>
+                    <td className="whitespace-nowrap py-2 pr-4 text-slate-300">{c.ultimoEnvio ? dataHora(c.ultimoEnvio) : "—"}</td>
+                    <td className="py-2 text-xs text-slate-400">
+                      {c.parados ? <span className="text-amber-300">{c.parados} parado(s) há mais de 24 h: canal desligado no coletor? </span> : null}
+                      {c.ultimaFalha ? `${c.ultimaFalha.ultimoErro} (${c.ultimaFalha.tentativas} tentativa(s))` : c.parados ? null : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : null}
-        {alertas.ultimaFalha ? <p className="mt-3 text-xs text-slate-400">Último erro: <span className="text-slate-300">{alertas.ultimaFalha.ultimoErro}</span> ({alertas.ultimaFalha.tentativas} tentativa(s))</p> : null}
         <p className="mt-3 text-xs text-slate-500">
-          Detecções e mudanças a partir da severidade configurada (padrão: alta) viram um POST para o webhook do cliente, com o campo <code className="text-slate-300">text</code> que o Teams e o Slack mostram e assinatura HMAC-SHA256. O alerta não leva dado pessoal: só o tipo, a severidade e o link para esta tela. A URL e a chave ficam no Key Vault do coletor (<code className="text-slate-300">GW_ALERTA_WEBHOOK_URL</code>), nunca no banco; ver docs/alertas.md.
+          Detecções e mudanças a partir da severidade configurada (padrão: alta) saem por webhook (com o campo <code className="text-slate-300">text</code> que o Teams e o Slack mostram e assinatura HMAC-SHA256), e-mail, Microsoft Sentinel, syslog em CEF sobre TLS, Jira ou ServiceNow, cada canal com fila e tentativas próprias. O alerta não leva dado pessoal: só o tipo, a severidade, o id e o link para esta tela. Endereços e credenciais ficam no ambiente do coletor (Key Vault), nunca no banco; ver docs/alertas.md.
         </p>
       </Cartao>
 

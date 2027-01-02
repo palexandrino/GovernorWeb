@@ -28,12 +28,20 @@ export function tituloDaCategoria(origem: AlertaParaEnvio["origem"], categoria: 
   return MAPA_MUDANCA.get(categoria as TipoMudanca) ?? "Mudança de identidade";
 }
 
-export function montarCorpo(a: AlertaParaEnvio, urlPublica: string | null): string {
+/** Partes comuns a todos os canais: título, rótulos, link e a frase curta. Nada de dado pessoal. */
+export function resumoDoAlerta(a: AlertaParaEnvio, urlPublica: string | null) {
   const titulo = tituloDaCategoria(a.origem, a.categoria);
   const caminho = a.origem === "DETECCAO" ? `/deteccoes?regra=${encodeURIComponent(a.categoria)}` : `/mudancas?tipo=${encodeURIComponent(a.categoria)}`;
   const link = urlPublica ? `${urlPublica}${caminho}` : null;
   const tipo = a.origem === "DETECCAO" ? "Detecção" : "Mudança";
-  const sev = ROTULO_SEVERIDADE.get(a.severidade) ?? a.severidade;
+  const rotuloSeveridade = ROTULO_SEVERIDADE.get(a.severidade) ?? a.severidade;
+  const assunto = `[GovernorWeb] ${tipo} ${rotuloSeveridade}: ${titulo}`;
+  const frase = `${assunto}.${link ? ` Detalhes: ${link}` : " Detalhes no painel do GovernorWeb."}`;
+  return { titulo, link, tipo, rotuloSeveridade, assunto, frase };
+}
+
+export function montarCorpo(a: AlertaParaEnvio, urlPublica: string | null): string {
+  const { titulo, link, frase } = resumoDoAlerta(a, urlPublica);
   return JSON.stringify({
     tipo: "governorweb.alerta",
     versao: 1,
@@ -46,8 +54,25 @@ export function montarCorpo(a: AlertaParaEnvio, urlPublica: string | null): stri
     criadoEm: a.criadoEm.toISOString(),
     link,
     // Campo que o Teams (fluxo de webhook) e o Slack mostram direto.
-    text: `[GovernorWeb] ${tipo} ${sev}: ${titulo}.${link ? ` Detalhes: ${link}` : " Detalhes no painel do GovernorWeb."}`,
+    text: frase,
   });
+}
+
+/** Texto do e-mail e da descrição dos chamados: o que aconteceu, onde ver e o id para deduplicar. */
+export function textoDoAlerta(a: AlertaParaEnvio, urlPublica: string | null): string {
+  const r = resumoDoAlerta(a, urlPublica);
+  return [
+    `${r.tipo} de severidade ${r.rotuloSeveridade}: ${r.titulo}.`,
+    "",
+    `Quando: ${a.criadoEm.toISOString()}`,
+    `Categoria: ${a.categoria}`,
+    `Organização no GovernorWeb: ${a.organizacaoId}`,
+    `Id do alerta: ${a.id}`,
+    "",
+    r.link ? `Detalhes (com login e MFA): ${r.link}` : "Detalhes no painel do GovernorWeb (com login e MFA).",
+    "",
+    "Este aviso não traz dados de pessoas: quem, de onde e o quê ficam na tela, onde vale a permissão de cada um.",
+  ].join("\n");
 }
 
 /**

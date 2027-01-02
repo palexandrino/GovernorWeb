@@ -37,13 +37,27 @@ export function mudancasDaPessoa(tx: TransacaoOrganizacao, contaIds: readonly st
   });
 }
 
-/** Estado da fila de alertas nos últimos 30 dias (Configurações). */
+/** Estado da fila de alertas nos últimos 30 dias, por canal (Configurações). */
 export async function resumoAlertas(tx: TransacaoOrganizacao, agora = new Date()) {
   const desde = new Date(agora.getTime() - 30 * 86_400_000);
-  const [porEstado, ultimoEnviado, ultimaFalha] = await Promise.all([
-    tx.alertaSaida.groupBy({ by: ["estado"], where: { criadoEm: { gte: desde } }, _count: { _all: true } }),
-    tx.alertaSaida.findFirst({ where: { estado: "ENVIADO" }, orderBy: { enviadoEm: "desc" }, select: { enviadoEm: true } }),
-    tx.alertaSaida.findFirst({ where: { ultimoErro: { not: null } }, orderBy: { criadoEm: "desc" }, select: { ultimoErro: true, estado: true, tentativas: true } }),
+  const parado = new Date(agora.getTime() - 24 * 3_600_000);
+  const [porEstado, ultimos, falhas, parados] = await Promise.all([
+    tx.alertaSaida.groupBy({ by: ["canal", "estado"], where: { criadoEm: { gte: desde } }, _count: { _all: true } }),
+    tx.alertaSaida.groupBy({ by: ["canal"], where: { estado: "ENVIADO" }, _max: { enviadoEm: true } }),
+    // Último erro de cada canal (um por canal).
+    tx.alertaSaida.findMany({ where: { ultimoErro: { not: null } }, orderBy: { criadoEm: "desc" }, distinct: ["canal"], select: { canal: true, ultimoErro: true, tentativas: true } }),
+    // Pendentes há mais de 24 h: o coletor não entrega mais esse canal (desligado na configuração).
+    tx.alertaSaida.groupBy({ by: ["canal"], where: { estado: "PENDENTE", criadoEm: { lt: parado } }, _count: { _all: true } }),
   ]);
-  return { porEstado: new Map(porEstado.map((p) => [p.estado, p._count._all])), ultimoEnviado: ultimoEnviado?.enviadoEm ?? null, ultimaFalha };
+  const canais = [...new Set([...porEstado.map((p) => p.canal), ...falhas.map((f) => f.canal), ...parados.map((p) => p.canal)])].sort();
+  const contar = (canal: string, estado: string) => porEstado.find((p) => p.canal === canal && p.estado === estado)?._count._all ?? 0;
+  return canais.map((canal) => ({
+    canal,
+    enviados: contar(canal, "ENVIADO"),
+    pendentes: contar(canal, "PENDENTE"),
+    desistidos: contar(canal, "FALHOU"),
+    ultimoEnvio: ultimos.find((u) => u.canal === canal)?._max.enviadoEm ?? null,
+    ultimaFalha: falhas.find((f) => f.canal === canal) ?? null,
+    parados: parados.find((p) => p.canal === canal)?._count._all ?? 0,
+  }));
 }

@@ -26,6 +26,17 @@ Sem a licença P1/P2 (ou sem Intune), as partes que dependem dela não são cole
 | --- | --- | --- | --- |
 | _(entra na Fase 1d)_ | Root management group | | Remover a atribuição de role do service principal |
 
+## Integrações de saída (destinos do próprio cliente, v0.3.0-alpha.5)
+
+Não são tenants monitorados: são os sistemas para onde o GovernorWeb avisa. Nada aqui lê dados do cliente.
+
+| Permissão | Onde | Para quê | Como revogar |
+| --- | --- | --- | --- |
+| *Monitoring Metrics Publisher* para a identidade gerenciada do coletor | Só na DCR `<prefixo>-dcr-alertas` (canal Sentinel) | Enviar alertas à tabela `GovernorWebAlertas_CL`. Não lê o workspace nem grava em outra tabela | Remover a atribuição de role na DCR (ou implantar com `GW_ALERTA_SENTINEL` vazio e apagar a DCR) |
+| Conta SMTP (caixa de serviço com SMTP AUTH) | Servidor de e-mail do cliente | Enviar o e-mail do alerta | Desabilitar o SMTP AUTH da caixa ou trocar a senha |
+| Conta de integração com token de API | Projeto do Jira | Procurar e criar chamados no projeto configurado | Revogar o token em id.atlassian.com ou tirar a conta do projeto |
+| Usuário de integração (`itil` ou papel próprio) | Tabelas `incident` (leitura e criação) e `sys_user_group` (leitura) do ServiceNow | Procurar (por `correlation_id`) e criar incidentes; resolver o grupo de atribuição pelo nome. Sem leitura em `incident`, a deduplicação não funciona | Desativar o usuário ou tirar o papel |
+
 ## Google Workspace (escopos de domain-wide delegation)
 
 | Escopo | Para quê | Módulo | Como revogar |

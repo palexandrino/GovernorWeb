@@ -114,9 +114,10 @@ export async function comOrganizacaoDoColetor<T>(organizacaoId: string, fn: (tx:
   );
 }
 
-/** Organizações com alerta pendente vencido (função do banco; só o coletor executa). */
-export async function organizacoesComAlertaPendente(): Promise<string[]> {
-  const linhas = await base().$queryRaw<{ organizacao_id: string }[]>`SELECT organizacao_id FROM alerta_organizacoes_pendentes() AS organizacao_id`;
+/** Organizações com alerta pendente vencido nos canais informados (função do banco; só o coletor executa). */
+export async function organizacoesComAlertaPendente(canais: readonly string[]): Promise<string[]> {
+  if (canais.length === 0) return [];
+  const linhas = await base().$queryRaw<{ organizacao_id: string }[]>`SELECT organizacao_id FROM alerta_organizacoes_pendentes(${[...canais]}::text[]) AS organizacao_id`;
   return linhas.map((l) => l.organizacao_id);
 }
 

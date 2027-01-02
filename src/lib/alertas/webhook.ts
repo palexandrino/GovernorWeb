@@ -1,43 +1,25 @@
 /**
- * Único cliente HTTP dos alertas. Fala só com a URL configurada (nunca outra), só faz POST, não segue
- * redirecionamento, tem limite de tempo e não lê o corpo da resposta. É separado do cliente dos
- * tenants (http-somente-leitura.ts), que continua só leitura: o webhook é do próprio cliente.
+ * Canal WEBHOOK: POST JSON na URL configurada, com assinatura HMAC-SHA256 e sem ler a resposta.
  */
-import type { ConfigAlertas } from "./config";
-import { assinar } from "./montar";
+import type { CanalWebhook } from "./config";
+import { criarClienteSaida, type ResultadoEnvio } from "./http-saida";
+import { assinar, montarCorpo, type AlertaParaEnvio } from "./montar";
 
-const TEMPO_LIMITE_MS = 10_000;
+export type { ResultadoEnvio } from "./http-saida";
 
-export interface ResultadoEnvio {
-  ok: boolean;
-  /** Motivo curto da falha (status ou tipo de erro), sem o conteúdo da resposta. */
-  erro: string | null;
-}
+export function criarClienteWebhook(canal: CanalWebhook, urlPublica: string | null, fetchImpl?: typeof fetch) {
+  const requisitar = criarClienteSaida(canal.url, fetchImpl);
 
-export function criarClienteWebhook(config: ConfigAlertas, fetchImpl?: typeof fetch) {
-  // eslint-disable-next-line no-restricted-globals -- único cliente HTTP dos alertas, só para a URL configurada (ver acima)
-  const enviarHttp = fetchImpl ?? fetch;
-  const destino = config.url.toString();
-
-  return async function enviar(corpo: string, idAlerta: string, agora = new Date()): Promise<ResultadoEnvio> {
+  return async function enviar(alerta: AlertaParaEnvio, agora = new Date()): Promise<ResultadoEnvio> {
+    const corpo = montarCorpo(alerta, urlPublica);
     const timestamp = Math.floor(agora.getTime() / 1000);
     const cabecalhos: Record<string, string> = {
       "content-type": "application/json",
-      "user-agent": "GovernorWeb-Alertas/1",
-      "x-governorweb-id": idAlerta,
+      "x-governorweb-id": alerta.id,
       "x-governorweb-timestamp": String(timestamp),
     };
-    if (config.segredo) cabecalhos["x-governorweb-assinatura"] = `sha256=${assinar(corpo, config.segredo, timestamp)}`;
-    try {
-      const resposta = await enviarHttp(destino, { method: "POST", headers: cabecalhos, body: corpo, redirect: "manual", signal: AbortSignal.timeout(TEMPO_LIMITE_MS) });
-      // Descarta o corpo sem ler: nada da resposta é guardado.
-      await resposta.body?.cancel().catch(() => undefined);
-      if (resposta.status >= 200 && resposta.status < 300) return { ok: true, erro: null };
-      if (resposta.status >= 300 && resposta.status < 400) return { ok: false, erro: `redirecionamento recusado (HTTP ${resposta.status})` };
-      return { ok: false, erro: `HTTP ${resposta.status}` };
-    } catch (e) {
-      const nome = e instanceof Error ? e.name : "erro";
-      return { ok: false, erro: nome === "TimeoutError" || nome === "AbortError" ? "tempo esgotado" : `falha de rede (${nome})` };
-    }
+    if (canal.segredo) cabecalhos["x-governorweb-assinatura"] = `sha256=${assinar(corpo, canal.segredo, timestamp)}`;
+    const r = await requisitar(canal.url, { metodo: "POST", cabecalhos, corpo });
+    return { ok: r.ok, erro: r.erro, tempoEsgotado: r.tempoEsgotado };
   };
 }

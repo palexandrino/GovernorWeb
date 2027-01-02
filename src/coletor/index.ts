@@ -19,9 +19,9 @@ import { Ancorador } from "@/lib/ancora/exportar";
 import { destinosDoAmbiente, ErroAncora, lerAncorasDoBlob } from "@/lib/ancora/destinos";
 import { log } from "@/lib/log";
 import { conferirRoleColetor, ErroRoleColetor } from "@/lib/db/papeis";
-import { ErroConfigAlertas, lerConfigAlertas, type ConfigAlertas } from "@/lib/alertas/config";
-import { entregarAlertas } from "@/lib/alertas/entregar";
-import { criarClienteWebhook } from "@/lib/alertas/webhook";
+import { descreverCanais, ErroConfigAlertas, lerConfigAlertas, type ConfigAlertas } from "@/lib/alertas/config";
+import { criarRodada, entregarAlertas, ORCAMENTO_MS } from "@/lib/alertas/entregar";
+import { criarEnviadores, type Enviadores } from "@/lib/alertas/canais";
 import { fetchSomenteLeitura } from "@/lib/coleta/http-somente-leitura";
 
 const INTERVALO_MS = Math.max(Number(process.env.GW_COLETOR_INTERVALO_MS ?? 15_000), 2_000);
@@ -66,7 +66,7 @@ async function retencaoSeVencida() {
   }
 }
 
-type AlertasDoColetor = { config: ConfigAlertas; enviar: ReturnType<typeof criarClienteWebhook> } | null;
+type AlertasDoColetor = { config: ConfigAlertas; enviadores: Enviadores } | null;
 
 /**
  * Entrega dos alertas pendentes de todas as organizações, independente de coleta: uma coleta que
@@ -77,11 +77,18 @@ async function entregaSeVencida(alertas: AlertasDoColetor) {
   if (!alertas || Date.now() - ultimaEntrega < ENTREGA_MS) return;
   ultimaEntrega = Date.now();
   try {
-    for (const organizacaoId of await organizacoesComAlertaPendente()) {
-      const r = await entregarAlertas((fn) => comOrganizacaoDoColetor(organizacaoId, fn), organizacaoId, alertas.config, alertas.enviar);
-      if (r.enviados || r.falhas) log.info("alertas entregues", { organizacaoId, ...r });
-      if (encerrar) break;
+    // Orçamento total e disjuntor por canal valendo para todas as organizações da rodada.
+    const rodada = criarRodada();
+    for (const organizacaoId of await organizacoesComAlertaPendente([...alertas.enviadores.keys()])) {
+      for (const [canal, enviar] of alertas.enviadores) {
+        if (encerrar || !rodada.pode(canal)) continue;
+        const r = await entregarAlertas((fn) => comOrganizacaoDoColetor(organizacaoId, fn), organizacaoId, canal, enviar, undefined, Math.min(ORCAMENTO_MS, rodada.restante()));
+        rodada.registrar(canal, r);
+        if (r.enviados || r.falhas || r.expirados) log.info("alertas entregues", { organizacaoId, canal, ...r });
+      }
+      if (encerrar || rodada.restante() <= 0) break;
     }
+    if (rodada.suspensos().length) log.info("canais sem resposta nesta rodada", { canais: rodada.suspensos() });
   } catch (erro) {
     log.erro("falha na entrega de alertas", { erro: erro instanceof Error ? erro.name : "desconhecido" });
   }
@@ -141,13 +148,13 @@ async function principal() {
   const deps = {
     fetchImpl: fetchSomenteLeitura,
     agora: () => new Date(),
-    alertas: configAlertas ? { config: configAlertas, enviar: criarClienteWebhook(configAlertas) } : null,
+    alertas: configAlertas ? { config: configAlertas, enviadores: criarEnviadores(configAlertas, VERSAO) } : null,
   };
   log.info("coletor iniciado", {
     intervaloMs: INTERVALO_MS,
     destinosAncora: destinosAncora.map((d) => d.nome),
-    // Só o host do webhook vai para o log (o caminho pode carregar token).
-    alertas: configAlertas ? { host: configAlertas.url.host, assinatura: configAlertas.segredo !== null, severidadeMinima: configAlertas.severidadeMinima } : "desligados",
+    // Só canal, host e severidade vão para o log (caminho, usuário e segredo ficam de fora).
+    alertas: configAlertas ? descreverCanais(configAlertas) : "desligados",
   });
   // Heartbeat independente do laço: uma coleta longa não deixa o painel achar que o coletor parou.
   void heartbeatSeVencido();

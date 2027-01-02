@@ -481,6 +481,8 @@ model Mudanca {
 model AlertaSaida {
   id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   organizacaoId      String    @map("organizacao_id") @db.Uuid
+  /// WEBHOOK, EMAIL, SENTINEL, SYSLOG, JIRA ou SERVICENOW (v0.3.0-alpha.5).
+  canal              String
   origem             String
   referenciaId       String    @map("referencia_id") @db.Uuid
   categoria          String
@@ -494,7 +496,7 @@ model AlertaSaida {
 
   organizacao Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
 
-  @@unique([organizacaoId, origem, referenciaId])
+  @@unique([organizacaoId, origem, referenciaId, canal])
   @@map("alerta_saida")
 }
 

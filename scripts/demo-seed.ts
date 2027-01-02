@@ -275,22 +275,32 @@ async function main() {
     const p = await recalcularPostura(tx, org, agora);
     const deteccoes = await registrarDeteccoes(tx, org, eventosMs.eventos ?? []);
     const mudancas = await registrarMudancas(tx, { organizacaoId: org, conectorId: ms.id, coletaId: null, mudancas: calcularMudancas(anterior, snapMs, { linhaDeBase: false }) });
-    // Alertas como o coletor enfileiraria com um webhook configurado (severidade alta ou mais).
-    const configDemo = { url: new URL("https://alertas.exemplo.test/webhook"), segredo: null, severidadeMinima: "ALTA" as const, urlPublica: null };
+    // Alertas como o coletor enfileiraria com quatro canais configurados, cada um com a sua severidade mínima.
+    const configDemo = {
+      severidadeMinima: "ALTA" as const,
+      urlPublica: null,
+      canais: [
+        { canal: "WEBHOOK" as const, url: new URL("https://alertas.exemplo.test/webhook"), segredo: null, severidadeMinima: "ALTA" as const },
+        { canal: "EMAIL" as const, host: "smtp.exemplo.test", porta: 587, semTls: false, usuario: null, senha: null, de: "governorweb@empresa-demo.com.br", para: ["soc@empresa-demo.com.br"], severidadeMinima: "ALTA" as const },
+        { canal: "SENTINEL" as const, endpoint: new URL("https://gw-demo.brazilsouth-1.ingest.monitor.azure.com"), dcrId: `dcr-${"0".repeat(32)}`, stream: "Custom-GovernorWebAlertas_CL", clientId: undefined, severidadeMinima: "MEDIA" as const },
+        { canal: "JIRA" as const, url: new URL("https://empresa-demo.atlassian.net"), email: "bot@empresa-demo.com.br", token: "demo", projeto: "SEG", tipo: "Task", severidadeMinima: "ALTA" as const },
+      ],
+    };
     await enfileirarAlertas(tx, org, [
       ...deteccoes.gravadas.map((d) => ({ origem: "DETECCAO" as const, referenciaId: d.id, categoria: d.regra, severidade: d.severidade })),
       ...mudancas.gravadas.map((m) => ({ origem: "MUDANCA" as const, referenciaId: m.id, categoria: m.tipo, severidade: m.severidade })),
     ], configDemo);
-    // Entregues, menos o último, que espera nova tentativa (o receptor demorou a responder).
-    const fila = await tx.alertaSaida.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true } });
-    for (const [i, a] of fila.entries()) {
+    // Entregues, menos o último do webhook, que espera nova tentativa (o receptor demorou a responder).
+    const fila = await tx.alertaSaida.findMany({ orderBy: { criadoEm: "asc" }, select: { id: true, canal: true } });
+    const ultimoWebhook = fila.filter((a) => a.canal === "WEBHOOK").at(-1)?.id;
+    for (const a of fila) {
       await tx.alertaSaida.update({
         where: { id: a.id },
-        data: i < fila.length - 1 ? { estado: "ENVIADO", tentativas: 1, enviadoEm: agora } : { tentativas: 1, ultimoErro: "tempo esgotado", proximaTentativaEm: new Date(agora.getTime() + 5 * 60_000) },
+        data: a.id !== ultimoWebhook ? { estado: "ENVIADO", tentativas: 1, enviadoEm: agora } : { tentativas: 1, ultimoErro: "tempo esgotado", proximaTentativaEm: new Date(agora.getTime() + 5 * 60_000) },
       });
     }
     // Coletor de demonstração "vivo" (heartbeat recente).
-    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.4')`;
+    await tx.$executeRaw`SELECT coletor_heartbeat('demo-coletor:1', '0.3.0-alpha.5')`;
     return p;
   }, { timeoutMs: 120_000 }));
 

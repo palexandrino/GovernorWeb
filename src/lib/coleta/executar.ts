@@ -28,8 +28,8 @@ import { calcularMudancas, calcularMudancasDerivadas } from "@/lib/drift/calcula
 import { capturarEstadoAnterior, capturarPapeisDerivados, registrarMudancas } from "@/lib/drift/gravar";
 import type { ConfigAlertas } from "@/lib/alertas/config";
 import { enfileirarAlertas, type ItemAlerta } from "@/lib/alertas/fila";
-import { entregarAlertas } from "@/lib/alertas/entregar";
-import type { ResultadoEnvio } from "@/lib/alertas/webhook";
+import { criarRodada, entregarAlertas, ORCAMENTO_MS } from "@/lib/alertas/entregar";
+import type { Enviadores } from "@/lib/alertas/canais";
 import type { EventoParaDeteccao } from "@/lib/deteccao/regras";
 import type { Snapshot } from "./tipos";
 
@@ -61,8 +61,8 @@ export class ErroColetaReassumida extends Error {
 export interface Dependencias {
   fetchImpl: typeof fetch;
   agora: () => Date;
-  /** Alertas por webhook (opcional): configuração e envio. Sem isso, nada é enfileirado. */
-  alertas?: { config: ConfigAlertas; enviar: (corpo: string, id: string, agora?: Date) => Promise<ResultadoEnvio> } | null;
+  /** Alertas e integrações de saída (opcional): configuração e um enviador por canal. Sem isso, nada é enfileirado. */
+  alertas?: { config: ConfigAlertas; enviadores: Enviadores } | null;
 }
 
 const padrao: Dependencias = { fetchImpl: fetchSomenteLeitura, agora: () => new Date() };
@@ -206,8 +206,14 @@ const exigirAutorizacao = (ctx: Parameters<typeof comOrganizacao>[0], conector: 
 async function entregarPendentes(ctx: Parameters<typeof comOrganizacao>[0], deps: Dependencias) {
   if (!deps.alertas) return;
   try {
-    const r = await entregarAlertas((fn) => comOrganizacao(ctx, fn), ctx.organizacaoId, deps.alertas.config, deps.alertas.enviar, deps.agora);
-    if (r.enviados || r.falhas) log.info("alertas entregues", { organizacaoId: ctx.organizacaoId, ...r });
+    // Mesmo orçamento total da entrega periódica: a coleta seguinte não espera um destino lento.
+    const rodada = criarRodada();
+    for (const [canal, enviar] of deps.alertas.enviadores) {
+      if (!rodada.pode(canal)) continue;
+      const r = await entregarAlertas((fn) => comOrganizacao(ctx, fn), ctx.organizacaoId, canal, enviar, deps.agora, Math.min(ORCAMENTO_MS, rodada.restante()));
+      rodada.registrar(canal, r);
+      if (r.enviados || r.falhas || r.expirados) log.info("alertas entregues", { organizacaoId: ctx.organizacaoId, canal, ...r });
+    }
   } catch (erro) {
     log.erro("falha ao entregar alertas", { organizacaoId: ctx.organizacaoId, erro: erro instanceof Error ? erro.name : "desconhecido" });
   }

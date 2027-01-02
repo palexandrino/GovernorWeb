@@ -37,10 +37,18 @@ const eslintConfig = defineConfig([
       "no-restricted-imports": [
         "error",
         {
-          paths: ["undici", "axios", "node-fetch", "got", "node:http", "node:https", "http", "https"].map((name) => ({
-            name,
-            message: "Use fetchSomenteLeitura (src/lib/coleta/http-somente-leitura.ts).",
-          })),
+          paths: [
+            ...["undici", "axios", "node-fetch", "got", "node:http", "node:https", "http", "https", "node:tls", "tls", "node:http2", "http2", "node:dgram", "dgram", "nodemailer"].map((name) => ({
+              name,
+              message: "Use fetchSomenteLeitura (src/lib/coleta/http-somente-leitura.ts).",
+            })),
+            // node:net: validar IP (isIP) é permitido; abrir conexão TCP, não.
+            ...["node:net", "net"].map((name) => ({
+              name,
+              importNames: ["default", "connect", "createConnection", "Socket", "createServer", "Server"],
+              message: "Conexão TCP crua não é permitida aqui (use os clientes de src/lib/alertas ou fetchSomenteLeitura).",
+            })),
+          ],
         },
       ],
     },

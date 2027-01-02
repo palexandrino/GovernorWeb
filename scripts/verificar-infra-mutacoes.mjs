@@ -19,6 +19,36 @@ const moduloAncora = (t) => recursoDe(t, "ancora").properties.template;
 const doTipo = (t, sufixo) => lista(moduloAncora(t).resources).find((r) => String(r.type).toLowerCase() === sufixo);
 
 const MUTACOES = [
+  ["token do Jira entregue ao coletor como valor, fora do Key Vault", (t) => {
+    const c = recursoDe(t, "coletor").properties.template.containers[0];
+    c.env = String(c.env).replace(/^\[concat\(/, "[concat(createArray(createObject('name', 'GW_ALERTA_X', 'value', parameters('alertaJiraToken'))), ");
+  }],
+  ["senha SMTP entregue ao coletor como texto no template", (t) => {
+    const c = recursoDe(t, "coletor").properties.template.containers[0];
+    c.env = String(c.env).replace(/^\[concat\(/, "[concat(createArray(createObject('name', 'GW_ALERTA_EMAIL_SMTP_SENHA', 'value', 'senha-em-texto')), ");
+  }],
+  ["segredo do coletor com valor no template em vez de keyVaultUrl", (t) => {
+    const copia = recursoDe(t, "coletor").properties.configuration.copy.find((c) => c.name === "secrets");
+    copia.input = { name: copia.input.name, value: "[parameters('alertaJiraToken')]" };
+  }],
+  ["segredo literal a mais no Container App do coletor", (t) => {
+    recursoDe(t, "coletor").properties.configuration.secrets = [{ name: "jira-x", value: "[parameters('alertaJiraToken')]" }];
+  }],
+  ["nome de variável de credencial montado por format()", (t) => {
+    const c = recursoDe(t, "coletor").properties.template.containers[0];
+    c.env = String(c.env).replace(/^\[concat\(/, "[concat(createArray(createObject('name', format('GW_ALERTA_JIRA_{0}', 'TOKEN'), 'value', 'literal')), ");
+  }],
+  ["credencial com value antes de name", (t) => {
+    const c = recursoDe(t, "coletor").properties.template.containers[0];
+    c.env = String(c.env).replace(/^\[concat\(/, "[concat(createArray(createObject('value', 'x', 'name', 'GW_ALERTA_JIRA_TOKEN')), ");
+  }],
+  ["URL do webhook (com token) literal no ambiente do coletor", (t) => {
+    const c = recursoDe(t, "coletor").properties.template.containers[0];
+    c.env = String(c.env).replace(/^\[concat\(/, "[concat(createArray(createObject('name', 'GW_ALERTA_WEBHOOK_URL', 'value', 'https://hooks.exemplo/abc')), ");
+  }],
+  ["web recebe a senha do ServiceNow", (t) => {
+    recursoDe(t, "web").properties.template.containers[0].env = [{ name: "X", value: "[parameters('alertaServiceNowSenha')]" }];
+  }],
   ["web ganha um segredo do coletor por concat na lista de acesso", (t) => {
     const m = moduloSegredos(t);
     m.variables.segredosWeb = `[concat(${JSON.stringify(m.variables.segredosWeb).replace(/"/g, "'")}, createArray('gw-ms-key-pem'))]`;

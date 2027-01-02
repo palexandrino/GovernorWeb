@@ -64,7 +64,7 @@ beforeAll(async () => {
     c.release();
   }
   await na(coletor, org, null, "INSERT INTO mudanca (id, organizacao_id, conector_id, tipo, severidade, chave, titulo) VALUES ($1, $2, $3, 'MFA_REMOVIDO', 'ALTA', 'k1', 'MFA removido: x')", [mudancaId, org, conector]);
-  await na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA')", [org, mudancaId]);
+  await na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA')", [org, mudancaId]);
 });
 
 afterAll(async () => {
@@ -94,7 +94,7 @@ describe("fila de alertas", () => {
   it("a web só lê o estado da entrega", async () => {
     expect(await na(app, org, leitor, "SELECT categoria, estado FROM alerta_saida")).toEqual([{ categoria: "MFA_REMOVIDO", estado: "PENDENTE" }]);
     await expect(na(app, org, leitor, "UPDATE alerta_saida SET estado = 'ENVIADO'")).rejects.toThrow(/permission denied/);
-    await expect(na(app, org, leitor, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA')", [org, randomUUID()])).rejects.toThrow(/permission denied/);
+    await expect(na(app, org, leitor, "INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA')", [org, randomUUID()])).rejects.toThrow(/permission denied/);
     await expect(na(app, org, leitor, "DELETE FROM alerta_saida")).rejects.toThrow(/permission denied/);
   });
   it("o coletor atualiza só as colunas da entrega e não apaga", async () => {
@@ -102,11 +102,20 @@ describe("fila de alertas", () => {
     await expect(na(coletor, org, null, "UPDATE alerta_saida SET categoria = 'OUTRA_COISA'")).rejects.toThrow(/permission denied/);
     await expect(na(coletor, org, null, "UPDATE alerta_saida SET organizacao_id = $1", [orgB])).rejects.toThrow(/permission denied/);
     await expect(na(coletor, org, null, "DELETE FROM alerta_saida")).rejects.toThrow(/permission denied/);
-    await expect(na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade, estado) VALUES ($1, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA', 'ENVIADO')", [org, randomUUID()])).rejects.toThrow(/permission denied/);
-    await expect(na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'texto livre com nome', 'ALTA')", [org, randomUUID()])).rejects.toThrow(/check/);
+    await expect(na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade, estado) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA', 'ENVIADO')", [org, randomUUID()])).rejects.toThrow(/permission denied/);
+    await expect(na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'texto livre com nome', 'ALTA')", [org, randomUUID()])).rejects.toThrow(/check/);
+  });
+  it("um alerta por canal: o mesmo registro entra uma vez em cada canal, e canal desconhecido é recusado", async () => {
+    const ins = (canal: string) => na<{ n: number }>(coletor, org, null, "WITH i AS (INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, $3, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA') ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*)::int AS n FROM i", [org, mudancaId, canal]);
+    expect((await ins("SENTINEL"))[0]?.n).toBe(1);
+    expect((await ins("SENTINEL"))[0]?.n).toBe(0);
+    await expect(ins("FTP")).rejects.toThrow(/check/);
+    await expect(na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA')", [org, randomUUID()])).rejects.toThrow(/null value|not-null/);
+    await expect(na(coletor, org, null, "UPDATE alerta_saida SET canal = 'JIRA'")).rejects.toThrow(/permission denied/);
+    await na(coletor, org, null, "UPDATE alerta_saida SET estado = 'ENVIADO' WHERE canal = 'SENTINEL'");
   });
   it("não duplica o alerta do mesmo registro", async () => {
-    const r = await na<{ n: number }>(coletor, org, null, "WITH i AS (INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA') ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*)::int AS n FROM i", [org, mudancaId]);
+    const r = await na<{ n: number }>(coletor, org, null, "WITH i AS (INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'MFA_REMOVIDO', 'ALTA') ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*)::int AS n FROM i", [org, mudancaId]);
     expect(r[0]?.n).toBe(0);
   });
 });
@@ -114,16 +123,19 @@ describe("fila de alertas", () => {
 describe("entrega fora da coleta", () => {
   it("só o coletor lista as organizações com alerta pendente vencido, e só os ids", async () => {
     const pendente = randomUUID();
-    await na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, origem, referencia_id, categoria, severidade) VALUES ($1, 'MUDANCA', $2, 'CONTA_REATIVADA', 'MEDIA')", [org, pendente]);
-    const ids = (await coletor.query("SELECT organizacao_id FROM alerta_organizacoes_pendentes() AS organizacao_id")).rows.map((r) => r.organizacao_id);
+    await na(coletor, org, null, "INSERT INTO alerta_saida (organizacao_id, canal, origem, referencia_id, categoria, severidade) VALUES ($1, 'WEBHOOK', 'MUDANCA', $2, 'CONTA_REATIVADA', 'MEDIA')", [org, pendente]);
+    const ids = (await coletor.query("SELECT organizacao_id FROM alerta_organizacoes_pendentes(ARRAY['WEBHOOK']) AS organizacao_id")).rows.map((r) => r.organizacao_id);
     expect(ids).toContain(org);
     expect(ids).not.toContain(orgB);
-    await expect(app.query("SELECT alerta_organizacoes_pendentes()")).rejects.toThrow(/permission denied/);
+    // Canal que este coletor não entrega (desligado na configuração) não acorda a entrega.
+    const soJira = (await coletor.query("SELECT organizacao_id FROM alerta_organizacoes_pendentes(ARRAY['JIRA']) AS organizacao_id")).rows.map((r) => r.organizacao_id);
+    expect(soJira).not.toContain(org);
+    await expect(app.query("SELECT alerta_organizacoes_pendentes(ARRAY['WEBHOOK'])")).rejects.toThrow(/permission denied/);
     // O contexto da sessão volta ao que era (nenhum).
     const c = await coletor.connect();
     try {
       await c.query("BEGIN");
-      await c.query("SELECT * FROM alerta_organizacoes_pendentes()");
+      await c.query("SELECT * FROM alerta_organizacoes_pendentes(ARRAY['WEBHOOK'])");
       expect((await c.query("SELECT coalesce(current_setting('app.org_id', true), '') AS o")).rows[0].o).toBe("");
       await c.query("ROLLBACK");
     } finally {

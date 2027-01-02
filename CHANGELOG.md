@@ -6,6 +6,39 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0-alpha.5] - 2027-01-01 — integrações de saída (Fase 1c)
+
+### Adicionado
+- **Integrações de saída (M14):** além do webhook, os alertas de detecção e de mudança saem por **e-mail** (SMTP com TLS obrigatório), **Microsoft Sentinel** (tabela `GovernorWebAlertas_CL` pela Logs Ingestion API, com a identidade gerenciada do coletor), **syslog em CEF sobre TLS** (RFC 5424/5425, porta 6514), **Jira Cloud** (chamado) e **ServiceNow** (incidente). Canais combináveis, cada um ligado pela própria variável. Documentação em `docs/alertas.md`.
+- Severidade mínima por canal (`GW_ALERTA_<CANAL>_SEVERIDADE_MINIMA`), com a geral como padrão: por exemplo, Sentinel a partir de média e Jira só crítica.
+- Uma linha da fila por canal, com tentativas, orçamento e estado próprios: um destino fora do ar não segura os outros. Canal desligado deixa as linhas paradas, sem acordar a entrega.
+- Nos chamados, antes de abrir, o GovernorWeb procura o do mesmo alerta (rótulo `gw-alerta-<id>` no Jira, `correlation_id` no ServiceNow): a nova tentativa depois de uma queda não abre chamado em dobro.
+- Tela de Configurações com o estado de cada canal (enviados, aguardando, desistidos, último envio e último erro).
+- Bicep: parâmetros de cada canal; senha SMTP, token do Jira e senha do ServiceNow no Key Vault, só com o canal ligado; módulo opcional do Sentinel (`GW_ALERTA_SENTINEL=1`) com tabela, DCE, DCR e o papel *Monitoring Metrics Publisher* só na DCR, inclusive num workspace de outro resource group.
+- Demonstração com quatro canais e print novo da tela de Configurações.
+
+### Segurança
+- Conteúdo sem dado pessoal em todos os canais (categoria, severidade, id e link), com teste.
+- Cliente HTTP comum das saídas preso à origem configurada (recusa caminho fora dela), sem seguir redirecionamento, limite de 10 s e resposta descartada (ou limitada a 64 KB na consulta dos chamados). Nenhum conteúdo de resposta é gravado: só um motivo curto.
+- Sentinel só com endpoint `*.ingest.monitor.azure.com` e id imutável da DCR; sem chave de workspace nem segredo; token renovado se recusado.
+- SMTP e syslog só com TLS 1.2+ e certificado conferido (sem TLS só em localhost fora de produção, e sem autenticação); e-mail em texto puro, sem anexo nem leitura de arquivo ou URL, endereços validados sem quebra de linha; erro SMTP gravado só como código.
+- JQL montada só com a chave do projeto e o id do alerta validados; escape de cabeçalho e de extensão no CEF.
+- Verificador de infra, regra 10: credencial do coletor só por referência ao Key Vault, nunca como valor no template (3 mutações novas, 58 no total). Parâmetros seguros das saídas entram na lista que a web nunca pode receber.
+- ESLint proíbe `node:tls`, `node:http2`, `nodemailer` e conexão TCP crua (`node:net`, exceto `isIP`) no código de coleta, fora dos clientes de saída. Exceção E9 ampliada; ameaça T47 no modelo de ameaças; permissões dos destinos em `docs/permissions.md`.
+- **Revisão de segurança independente antes da publicação**, sem achado de severidade alta, com os achados corrigidos e cobertos por teste:
+  - syslog marcava como entregue um alerta recusado pelo receptor depois do handshake (TLS 1.3 com certificado de cliente exigido): agora só conta como entregue quando a conexão fecha sem erro;
+  - um destino fora do ar custava o orçamento inteiro em cada organização, e Jira e ServiceNow nem paravam no tempo esgotado (o motivo vinha prefixado): agora há disjuntor por canal valendo para toda a rodada, sinal estruturado de tempo esgotado e orçamento total de 60 s por rodada, também na entrega logo depois da coleta;
+  - a regra 10 do verificador não via segredo do Container App com valor em vez de `keyVaultUrl`, nome de variável montado por `format()`, `value` antes de `name` nem a URL do webhook literal: agora vê (5 mutações novas, 63 no total);
+  - tempos limite de syslog e SMTP eram de inatividade: agora são absolutos;
+  - pendência de canal desligado ficava parada para sempre e, religado o canal, saía com dias de atraso: agora expira em 24 h e a tela mostra as paradas;
+  - o token do Sentinel ignorava o vencimento informado pela plataforma: agora respeita, com margem;
+  - no ServiceNow, o grupo pelo nome usava `sysparm_input_display_value`, que muda a leitura de urgência e impacto: agora o grupo é resolvido uma vez para o `sys_id`;
+  - SNI com IP no SMTP: agora só com nome;
+  - limites da deduplicação de chamados (índice do Jira, ACL de leitura no ServiceNow) e do syslog (sem mTLS, sem BOM) documentados.
+
+### Mudado
+- `alerta_saida` ganhou a coluna `canal` (os alertas já na fila ficam como webhook) e o índice único passou a incluir o canal; `alerta_organizacoes_pendentes(canais)` recebe os canais que o coletor entrega.
+
 ## [0.3.0-alpha.4] - 2027-01-01 — revisões de acesso na ponte com o GRCWeb
 
 ### Adicionado
