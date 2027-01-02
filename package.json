@@ -56,7 +56,10 @@
   "author": "Patrick Figueiredo Alexandrino",
   "overrides": {
     "effect": "3.22.6",
-    "mysql2": "3.26.1"
+    "mysql2": "3.26.1",
+    "next-auth": {
+      "nodemailer": "$nodemailer"
+    }
   },
   "engines": {
     "node": ">=22.12.0"

@@ -24,6 +24,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - SMTP e syslog só com TLS 1.2+ e certificado conferido (sem TLS só em localhost fora de produção, e sem autenticação); e-mail em texto puro, sem anexo nem leitura de arquivo ou URL, endereços validados sem quebra de linha; erro SMTP gravado só como código.
 - JQL montada só com a chave do projeto e o id do alerta validados; escape de cabeçalho e de extensão no CEF.
 - Verificador de infra, regra 10: credencial do coletor só por referência ao Key Vault, nunca como valor no template (3 mutações novas, 58 no total). Parâmetros seguros das saídas entram na lista que a web nunca pode receber.
+- `nodemailer` 11 (a linha 7, que o `next-auth` v4 declara como dependência opcional, tem vulnerabilidades altas conhecidas): `overrides` no `package.json` faz o `next-auth` usar a mesma versão. O provedor de e-mail do `next-auth` não é usado (login só por OIDC).
 - ESLint proíbe `node:tls`, `node:http2`, `nodemailer` e conexão TCP crua (`node:net`, exceto `isIP`) no código de coleta, fora dos clientes de saída. Exceção E9 ampliada; ameaça T47 no modelo de ameaças; permissões dos destinos em `docs/permissions.md`.
 - **Revisão de segurança independente antes da publicação**, sem achado de severidade alta, com os achados corrigidos e cobertos por teste:
   - syslog marcava como entregue um alerta recusado pelo receptor depois do handshake (TLS 1.3 com certificado de cliente exigido): agora só conta como entregue quando a conexão fecha sem erro;
