@@ -17,7 +17,7 @@ import { criarClienteDevOps } from "./devops/cliente";
 import { coletarDevOps } from "./devops/coletor";
 import { criarClienteGraph, ErroGraph, ErroPermissaoGraph } from "./microsoft/graph";
 import { coletarMicrosoft } from "./microsoft/coletor";
-import { ESCOPOS_DISPOSITIVOS_GOOGLE, obterTokenGoogle } from "./google/token";
+import { ESCOPOS_DISPOSITIVOS_GOOGLE, ESCOPOS_POLITICAS_GOOGLE, obterTokenGoogle } from "./google/token";
 import { coletarGoogle, criarClienteGoogle, ErroGoogle, ErroPermissaoGoogle } from "./google/coletor";
 import { persistirSnapshot } from "@/lib/identidade/persistir";
 import { unificarPessoas } from "@/lib/identidade/unificar";
@@ -106,9 +106,11 @@ async function lerFonte(
     const credencial = credencialGoogle();
     const token = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl));
     const tokenDispositivos = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl, ESCOPOS_DISPOSITIVOS_GOOGLE));
+    const tokenPoliticas = tokenEmCache(() => obterTokenGoogle(admin, credencial, deps.fetchImpl, ESCOPOS_POLITICAS_GOOGLE));
     return coletarGoogle(criarClienteGoogle({ token, fetchImpl: deps.fetchImpl }), {
       eventosDesde,
       clienteDispositivos: () => criarClienteGoogle({ token: tokenDispositivos, fetchImpl: deps.fetchImpl }),
+      clientePoliticas: () => criarClienteGoogle({ token: tokenPoliticas, fetchImpl: deps.fetchImpl, base: "https://cloudidentity.googleapis.com" }),
     });
   }
   if (conector.tipo === "AZURE_DEVOPS") return coletarDevOps(clienteDevOps(conector, deps), conector.identificadorExterno, { eventosDesde });

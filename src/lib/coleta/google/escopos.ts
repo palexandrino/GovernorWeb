@@ -20,5 +20,12 @@ export const ESCOPOS_DISPOSITIVOS_GOOGLE = [
   "https://www.googleapis.com/auth/admin.directory.device.chromeos.readonly",
 ] as const;
 
+/**
+ * Escopo da Cloud Identity Policy API (M7, postura do Workspace), também num token SEPARADO: sem a
+ * autorização na delegação, só a postura de configuração fica de fora (vira aviso). A Policy API só
+ * atende super administrador: o administrador delegado do conector precisa sê-lo para esta parte.
+ */
+export const ESCOPOS_POLITICAS_GOOGLE = ["https://www.googleapis.com/auth/cloud-identity.policies.readonly"] as const;
+
 /** Todos os escopos que uma asserção de delegação pode pedir. */
-export const ESCOPOS_PERMITIDOS_GOOGLE: ReadonlySet<string> = new Set([...ESCOPOS_GOOGLE, ...ESCOPOS_DISPOSITIVOS_GOOGLE]);
+export const ESCOPOS_PERMITIDOS_GOOGLE: ReadonlySet<string> = new Set([...ESCOPOS_GOOGLE, ...ESCOPOS_DISPOSITIVOS_GOOGLE, ...ESCOPOS_POLITICAS_GOOGLE]);

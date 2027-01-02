@@ -262,6 +262,17 @@ export async function persistirSnapshot(
     dispositivos = snapshot.dispositivos.length;
   }
 
+  // ── Configuração do tenant (M7) ─────────────────────────────────────────────
+  // Retrato mais recente por conector. Ausente = não lida nesta coleta: o anterior fica.
+  if (snapshot.configuracao) {
+    const dados = snapshot.configuracao as unknown as Prisma.InputJsonValue;
+    await tx.configuracaoTenant.upsert({
+      where: { organizacaoId_conectorId: { organizacaoId, conectorId } },
+      create: { organizacaoId, conectorId, fonte: snapshot.configuracao.fonte, dados, coletadaEm: agora },
+      update: { fonte: snapshot.configuracao.fonte, dados, coletadaEm: agora },
+    });
+  }
+
   return {
     aplicativos,
     credenciais,

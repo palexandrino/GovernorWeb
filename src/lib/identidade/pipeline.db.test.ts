@@ -159,6 +159,39 @@ describe("Identity 360", () => {
     expect(carla.conta?.removidaEm).not.toBeNull();
     expect(carla.inatividade?.resolvidaEm).not.toBeNull();
   });
+
+  it("postura de configuração do Microsoft (SCuBA): aponta, preserva a constatação sem permissão e resolve quando corrigido", async () => {
+    const abertas = async () =>
+      (await comOrganizacao(ctxAdmin(), (tx) => tx.constatacao.findMany({ where: { conectorId: conectorMs, regra: { startsWith: "M365_" }, resolvidaEm: null }, select: { regra: true } }))).map((k) => k.regra).sort();
+    // Tenant fictício: MFA para todos e bloqueio de legado ativos; força resistente só em modo relatório.
+    expect(await abertas()).toEqual([
+      "M365_ADMIN_SEM_FORCA_RESISTENTE", "M365_CODIGO_DISPOSITIVO", "M365_METODOS_FRACOS", "M365_MFA_RESISTENTE_NAO_EXIGIDO", "M365_MIGRACAO_METODOS",
+      "M365_RISCO_NAO_BLOQUEADO", "M365_SEM_FLUXO_CONSENTIMENTO", "M365_SENHA_EXPIRA", "M365_TODOS_CONVIDAM", "M365_USUARIOS_CONSENTEM", "M365_USUARIOS_REGISTRAM_APPS",
+    ]);
+    const coletarE = async (rotas: typeof rotasMicrosoft, horas: number) => {
+      const ms = await snapshotMicrosoft(rotas);
+      const quando = new Date(AGORA.getTime() + horas * 3_600_000);
+      await noColetor(ctxAdmin(), async (tx) => {
+        await persistirSnapshot(tx, org, conectorMs, ms, quando);
+        await recalcularPostura(tx, org, quando);
+      }, { timeoutMs: 60_000 });
+      return ms;
+    };
+    // Permissão retirada: a parte fica nula, vira aviso, e a constatação NÃO é dada como resolvida.
+    const semPermissao = await coletarE({ ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy": { status: 403 } }, 2);
+    expect(semPermissao.avisos.join(" ")).toMatch(/métodos de autenticação/);
+    expect(await abertas()).toContain("M365_METODOS_FRACOS");
+    const retrato = await comOrganizacao(ctxAdmin(), (tx) => tx.configuracaoTenant.findUnique({ where: { organizacaoId_conectorId: { organizacaoId: org, conectorId: conectorMs } } }));
+    expect((retrato?.dados as { metodos: unknown }).metodos).toBeNull();
+    // Corrigido na fonte (SMS desligado, migração concluída): as duas somem e ficam como resolvidas.
+    await coletarE({
+      ...rotasMicrosoft,
+      "GET graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy": { corpo: { policyMigrationState: "migrationComplete", authenticationMethodConfigurations: [{ id: "Fido2", state: "enabled" }, { id: "Sms", state: "disabled" }] } },
+    }, 3);
+    const depois = await abertas();
+    expect(depois).not.toContain("M365_METODOS_FRACOS");
+    expect(depois).not.toContain("M365_MIGRACAO_METODOS");
+  });
 });
 
 describe("timeline (LGPD)", () => {
@@ -213,8 +246,12 @@ describe("isolamento entre organizações", () => {
       credenciais: await tx.credencialAplicativo.count(),
       dispositivos: await tx.dispositivo.count(),
       vinculos: await tx.dispositivoConta.count(),
+      configuracoes: await tx.configuracaoTenant.count(),
     }));
-    expect(vistas).toEqual({ contas: 0, grupos: 0, eventos: 0, constatacoes: 0, papeis: 0, aplicativos: 0, credenciais: 0, dispositivos: 0, vinculos: 0 });
+    expect(vistas).toEqual({ contas: 0, grupos: 0, eventos: 0, constatacoes: 0, papeis: 0, aplicativos: 0, credenciais: 0, dispositivos: 0, vinculos: 0, configuracoes: 0 });
+    expect(await comOrganizacao(ctxAdmin(), (tx) => tx.configuracaoTenant.count())).toBeGreaterThan(0);
+    // A web só lê o retrato: não altera nem apaga.
+    await expect(app.query("UPDATE configuracao_tenant SET dados = '{}'::jsonb")).rejects.toThrow();
   });
 
   it("não grava dado apontando para outra organização", async () => {
@@ -257,8 +294,10 @@ describe("fila de coleta e execução", () => {
     const { fetchFalso, chamadas } = criarFetchFalso(rotasGoogle);
     const resultado = await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() });
     expect(resultado).toBe("CONCLUIDA");
-    // Dois tokens: identidade e devices (escopos separados, para a falta de um não derrubar o outro).
-    expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com", "oauth2.googleapis.com"]);
+    // Três tokens: identidade, devices e políticas (escopos separados, para a falta de um não derrubar os outros).
+    expect(chamadas.filter((c) => c.metodo === "POST").map((c) => new URL(c.url).host)).toEqual(["oauth2.googleapis.com", "oauth2.googleapis.com", "oauth2.googleapis.com"]);
+    // M7: a Policy API é lida só com GET e o retrato vira constatações SCuBA do conector.
+    expect(chamadas.filter((c) => new URL(c.url).host === "cloudidentity.googleapis.com").every((c) => c.metodo === "GET")).toBe(true);
 
     const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
       coleta: await tx.coleta.findUnique({ where: { id: coletaId } }),
@@ -267,6 +306,14 @@ describe("fila de coleta e execução", () => {
     }));
     expect(r.coleta?.estado).toBe("CONCLUIDA");
     expect(r.coleta?.resumo).toMatchObject({ contas: 3, dispositivos: 2 });
+    const postura = await comOrganizacao(ctxAdmin(), async (tx) => ({
+      retrato: await tx.configuracaoTenant.findUnique({ where: { organizacaoId_conectorId: { organizacaoId: org, conectorId: conectorGoogle } } }),
+      regras: (await tx.constatacao.findMany({ where: { conectorId: conectorGoogle, resolvidaEm: null, regra: { startsWith: "GWS_" } }, select: { regra: true } })).map((k) => k.regra).sort(),
+    }));
+    expect(postura.retrato?.fonte).toBe("GOOGLE");
+    // Tipos fora da lista (gmail.mail_delegation) não são guardados.
+    expect(JSON.stringify(postura.retrato?.dados)).not.toContain("mail_delegation");
+    expect(postura.regras).toEqual(["GWS_2SV_SEM_CHAVE", "GWS_CONFIAR_DISPOSITIVO", "GWS_RECUPERACAO_SUPER_ADMIN", "GWS_SENHA_FRACA", "GWS_SESSAO_LONGA"]);
     expect(r.conector?.estado).toBe("ATIVO");
     expect(r.auditoria).not.toBeNull();
   });
@@ -327,6 +374,20 @@ describe("fila de coleta e execução", () => {
     expect(sem.papeis.filter((p) => p.conta.idExterno === "g-elisa").map((p) => p.papelIdExterno)).toEqual(["1"]);
     const volta = await coletar(rotasGoogle);
     expect(volta.mudancas.filter((m) => m.tipo.startsWith("PRIVILEGIO"))).toEqual([]);
+  });
+
+  it("Policy API negada: constatações de configuração do Google continuam abertas e o retrato fica como não lido", async () => {
+    const abertas = async () =>
+      (await comOrganizacao(ctxAdmin(), (tx) => tx.constatacao.findMany({ where: { conectorId: conectorGoogle, regra: { startsWith: "GWS_" }, resolvidaEm: null }, select: { regra: true } }))).map((k) => k.regra).sort();
+    const antes = await abertas();
+    expect(antes.length).toBeGreaterThan(0);
+    const coletaId = await comOrganizacao(ctxAdmin(), async (tx) => (await tx.coleta.create({ data: { organizacaoId: org, conectorId: conectorGoogle, solicitadaPor: admin } })).id);
+    const pega = await drenarAte(coletaId);
+    const { fetchFalso } = criarFetchFalso({ ...rotasGoogle, "GET cloudidentity.googleapis.com/v1/policies": { status: 403, corpo: { error: { code: 403, status: "PERMISSION_DENIED" } } } });
+    expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date() })).toBe("CONCLUIDA");
+    expect(await abertas()).toEqual(antes);
+    const retrato = await comOrganizacao(ctxAdmin(), (tx) => tx.configuracaoTenant.findUnique({ where: { organizacaoId_conectorId: { organizacaoId: org, conectorId: conectorGoogle } } }));
+    expect(retrato?.dados).toEqual({ fonte: "GOOGLE", politicas: null });
   });
 
   it("falha de token vira FALHOU com mensagem segura e conector em ERRO", async () => {

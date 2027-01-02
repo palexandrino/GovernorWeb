@@ -91,5 +91,33 @@ describe("conector Microsoft", () => {
     expect(s.dispositivos?.find((d) => d.idExterno === "d-ana")?.criptografado).toBeUndefined();
     expect(s.avisos.join(" ")).toContain("Intune");
   });
-});
 
+  it("lê a configuração do tenant (M7) e normaliza o acesso condicional sem identificar ninguém", async () => {
+    const { snapshot, chamadas } = await coletar();
+    expect(chamadas.some((c) => c.url.includes("/identity/conditionalAccess/policies"))).toBe(true);
+    const c = snapshot.configuracao;
+    expect(c?.fonte).toBe("MICROSOFT");
+    if (c?.fonte !== "MICROSOFT") return;
+    expect(c.padroesSeguranca).toBe(false);
+    expect(c.acessoCondicional?.map((p) => p.nome).sort()).toEqual(["Bloquear autenticação legada", "Admins com chave (só relatório)", "MFA para todos"].sort());
+    // Exclusões viram só contagem: nenhum ID de usuário ou grupo no retrato.
+    expect(JSON.stringify(c.acessoCondicional)).not.toContain("conta-emergencia");
+    expect(c.metodos).toContainEqual({ id: "Sms", habilitado: true });
+    expect(c.dominios?.[0]).toMatchObject({ verificado: true, validadeSenhaDias: 90 });
+  });
+
+  it("sem Policy.Read.All (403) a parte fica nula com aviso, e o resto da configuração é lido", async () => {
+    const negado = { status: 403, corpo: { error: { code: "Authorization_RequestDenied" } } };
+    const rotas = { ...rotasMicrosoft, "GET graph.microsoft.com/v1.0/identity/conditionalAccess/policies": negado, "GET graph.microsoft.com/v1.0/domains": negado };
+    const { fetchFalso } = criarFetchFalso(rotas);
+    const graph = criarClienteGraph({ token: async () => "t", fetchImpl: criarFetchSomenteLeitura(fetchFalso), esperar: async () => {} });
+    const s = await coletarMicrosoft(graph, { eventosDesde: new Date(AGORA.getTime() - 86_400_000) });
+    expect(s.contas.length).toBeGreaterThan(0);
+    const c = s.configuracao;
+    if (c?.fonte !== "MICROSOFT") throw new Error("sem configuração");
+    expect(c.acessoCondicional).toBeNull();
+    expect(c.dominios).toBeNull();
+    expect(c.metodos).not.toBeNull();
+    expect(s.avisos.join(" ")).toMatch(/acesso condicional/);
+  });
+});

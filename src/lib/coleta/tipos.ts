@@ -124,6 +124,63 @@ export interface DispositivoColetado {
   contas: string[];
 }
 
+/**
+ * Configuração de segurança do tenant (M7, v0.4.0-alpha.1): só o necessário para as regras de
+ * postura (SCuBA), sem dado pessoal. Cada parte nula = não lida nesta coleta (permissão ou licença
+ * ausente): as regras daquela parte não rodam, e o motivo vai para os avisos.
+ */
+export interface PoliticaAcessoCondicional {
+  id: string;
+  nome: string;
+  /** enabled, disabled ou enabledForReportingButNotEnforced. */
+  estado: string;
+  todosUsuarios: boolean;
+  /** IDs de template das roles incluídas. */
+  rolesIncluidas: string[];
+  /** Quantidade de usuários, grupos e roles excluídos (só a contagem, sem identificar ninguém). */
+  exclusoes: number;
+  todosApps: boolean;
+  /** Bloqueia clientes de autenticação legada (Exchange ActiveSync e outros). */
+  clientesLegados: boolean;
+  bloqueia: boolean;
+  exigeMfa: boolean;
+  /** ID da força de autenticação exigida (ex.: resistente a phishing). */
+  forcaAutenticacao: string | null;
+  riscoUsuario: string[];
+  riscoLogin: string[];
+  /** Condição de fluxo de autenticação: código de dispositivo. */
+  fluxoCodigoDispositivo: boolean;
+}
+
+export interface ConfiguracaoMicrosoft {
+  fonte: "MICROSOFT";
+  padroesSeguranca: boolean | null;
+  acessoCondicional: PoliticaAcessoCondicional[] | null;
+  autorizacao: { usuariosCriamApps: boolean | null; politicasConsentimento: string[]; convitesDe: string | null; papelConvidado: string | null } | null;
+  fluxoConsentimentoAdmin: boolean | null;
+  metodos: { id: string; habilitado: boolean }[] | null;
+  migracaoMetodos: string | null;
+  dominios: { nome: string; verificado: boolean; federado: boolean; validadeSenhaDias: number | null }[] | null;
+}
+
+export interface PoliticaGoogle {
+  /** Tipo da configuração sem o prefixo "settings/" (ex.: security.two_step_verification_enforcement). */
+  tipo: string;
+  /** Unidade organizacional ou grupo a que a política se aplica (identificador do Google). */
+  unidade: string | null;
+  grupo: string | null;
+  /** Política padrão do sistema (type SYSTEM) em vez de definida por um administrador. */
+  sistema: boolean;
+  valor: Record<string, string | number | boolean | null>;
+}
+
+export interface ConfiguracaoGoogle {
+  fonte: "GOOGLE";
+  politicas: PoliticaGoogle[] | null;
+}
+
+export type ConfiguracaoTenant = ConfiguracaoMicrosoft | ConfiguracaoGoogle;
+
 export interface Snapshot {
   contas: ContaColetada[];
   grupos: GrupoColetado[];
@@ -146,6 +203,8 @@ export interface Snapshot {
    * uma falha de leitura não vira "todo mundo perdeu a role" nem, na volta, "todo mundo ganhou".
    */
   atribuicoesNaoLidas?: PapelColetado["atribuicao"][];
+  /** Configuração de segurança do tenant (M7). Ausente = não lida nesta coleta (a anterior fica). */
+  configuracao?: ConfiguracaoTenant;
   /** Partes que não puderam ser coletadas (ex.: permissão ou licença ausente). Sem dado pessoal. */
   avisos: string[];
 }

@@ -6,6 +6,7 @@
  * derrubam a coleta: viram aviso no resumo e o restante segue.
  */
 import { ErroGraph, ErroPermissaoGraph, type ClienteGraph } from "./graph";
+import { coletarConfiguracaoMicrosoft } from "./configuracao";
 import { permissoesAltasEm } from "@/lib/deteccao/permissoes";
 import {
   data,
@@ -635,6 +636,8 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
 
   const aplicativos = await coletarAplicativos(graph, avisos, opcoes.tenantId);
   const dispositivos = await coletarDispositivos(graph, avisos);
+  // M7: configuração de segurança do tenant (SCuBA). Cada parte sem permissão vira aviso.
+  const configuracao = await coletarConfiguracaoMicrosoft(graph, avisos);
 
   return {
     contas,
@@ -647,6 +650,7 @@ export async function coletarMicrosoft(graph: ClienteGraph, opcoes: OpcoesColeta
     ...(elegiveisLidas ? {} : { atribuicoesNaoLidas: ["ELEGIVEL" as const] }),
     dispositivos: dispositivos?.itens,
     origensDispositivoLidas: dispositivos?.lidas,
+    configuracao,
     avisos,
   };
 }
