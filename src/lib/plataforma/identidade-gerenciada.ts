@@ -30,6 +30,12 @@ function endpointIdentidade(): { url: URL; cabecalhos: Record<string, string>; v
 // Exceção E7: endpoint local da plataforma (host conferido em endpointIdentidade).
 // eslint-disable-next-line no-restricted-globals
 export async function tokenIdentidadeGerenciada(recurso: string, clientId: string | undefined, fetchIdentidade: typeof fetch = fetch): Promise<string> {
+  return (await tokenIdentidadeGerenciadaComValidade(recurso, clientId, fetchIdentidade)).token;
+}
+
+/** Como tokenIdentidadeGerenciada, com o vencimento informado pela plataforma (ms desde 1970; null se não veio). */
+// eslint-disable-next-line no-restricted-globals
+export async function tokenIdentidadeGerenciadaComValidade(recurso: string, clientId: string | undefined, fetchIdentidade: typeof fetch = fetch): Promise<{ token: string; expiraEm: number | null }> {
   const { url, cabecalhos, versao } = endpointIdentidade();
   url.searchParams.set("api-version", versao);
   url.searchParams.set("resource", recurso);
@@ -40,7 +46,8 @@ export async function tokenIdentidadeGerenciada(recurso: string, clientId: strin
     redirect: "manual",
     signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
   }).catch(() => null);
-  const json = (await resposta?.json().catch(() => ({}))) as { access_token?: string } | undefined;
+  const json = (await resposta?.json().catch(() => ({}))) as { access_token?: string; expires_on?: unknown } | undefined;
   if (!resposta?.ok || !json?.access_token) throw new ErroToken("a identidade gerenciada do coletor não obteve token do Entra ID (o coletor está no Azure com identidade atribuída?)");
-  return json.access_token;
+  const expira = Number(json.expires_on);
+  return { token: json.access_token, expiraEm: Number.isFinite(expira) && expira > 0 ? expira * 1000 : null };
 }

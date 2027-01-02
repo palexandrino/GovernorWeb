@@ -26,6 +26,8 @@
 //     database-url-coletor, a governorweb_coletor. A web nunca alcança nem referencia a conexão do
 //     coletor; o coletor nunca alcança nem referencia a da web, e a DATABASE_URL dele vem da
 //     database-url-coletor.
+// 10. Credencial do coletor (senha, token, segredo, chave) só pelo Key Vault: nenhuma variável de
+//     ambiente com esses nomes leva valor no template, nem parâmetro seguro direto (v0.3.0-alpha.5).
 //
 // As variáveis referenciadas por um recurso são expandidas antes da análise, então um
 // concat() ou uma lista em variável não escondem um segredo da checagem.
@@ -69,7 +71,76 @@ function expandirExpressao(valor, template) {
   return texto.toLowerCase();
 }
 const SEGREDOS_PAINEL = ["nextauth-secret", "totp-encryption-key", "entra-client-id", "entra-client-secret", "entra-tenant-id"];
-const PARAMETROS_COLETOR = ["msCertPem", "msKeyPem", "googleSaKeyPem"];
+const PARAMETROS_COLETOR = ["msCertPem", "msKeyPem", "googleSaKeyPem", "alertaWebhookUrl", "alertaWebhookSegredo", "alertaEmailSmtpSenha", "alertaJiraToken", "alertaServiceNowSenha"];
+// Variáveis de ambiente que carregam credencial: no coletor, só por secretRef (Key Vault), nunca com valor no template.
+const ENV_CREDENCIAL = /(SENHA|TOKEN|SEGREDO|KEY_PEM|CERT_PEM|SECRET|DATABASE_URL|WEBHOOK_URL)$/;
+
+/** Argumentos de topo de uma chamada ARM (respeita aspas simples e parênteses aninhados). */
+function argumentos(conteudo) {
+  const args = [];
+  let nivel = 0;
+  let aspas = false;
+  let atual = "";
+  for (let i = 0; i < conteudo.length; i++) {
+    const c = conteudo.charAt(i);
+    if (aspas) {
+      atual += c;
+      if (c === "'" && conteudo.charAt(i + 1) === "'") atual += conteudo.charAt(++i);
+      else if (c === "'") aspas = false;
+      continue;
+    }
+    if (c === "'") aspas = true;
+    else if (c === "(") nivel++;
+    else if (c === ")") nivel--;
+    if (c === "," && nivel === 0) {
+      args.push(atual.trim());
+      atual = "";
+    } else atual += c;
+  }
+  if (atual.trim()) args.push(atual.trim());
+  return args;
+}
+
+/** Cada createObject(...) do texto, como lista de pares [chave, valor bruto]. */
+function objetosArm(texto) {
+  const objetos = [];
+  for (const m of texto.matchAll(/createObject\(/g)) {
+    let nivel = 1;
+    let aspas = false;
+    let j = (m.index ?? 0) + m[0].length;
+    const inicio = j;
+    for (; j < texto.length && nivel > 0; j++) {
+      const c = texto.charAt(j);
+      if (aspas) {
+        if (c === "'") aspas = false;
+      } else if (c === "'") aspas = true;
+      else if (c === "(") nivel++;
+      else if (c === ")") nivel--;
+    }
+    const args = argumentos(texto.slice(inicio, j - 1));
+    const pares = [];
+    for (const [k, chave] of args.entries()) if (k % 2 === 0 && k + 1 < args.length) pares.push([chave.replace(/^'|'$/g, ""), args.at(k + 1)]);
+    objetos.push(pares);
+  }
+  return objetos;
+}
+
+/**
+ * Nome de variável de ambiente aceitável: literal, ou format('<modelo>', ...) cujo modelo termina em
+ * texto fixo que não é de credencial (ex.: 'GW_ALERTA_{0}_SEVERIDADE_MINIMA'). Devolve o nome (ou o
+ * modelo com X no lugar dos marcadores) e se é aceitável.
+ */
+function nomeDeVariavel(bruto) {
+  const literal = /^'([A-Za-z0-9_]+)'$/.exec(bruto);
+  if (literal) return { nome: literal[1], aceito: true };
+  const modelo = /^format\('([A-Za-z0-9_{}]+)'/.exec(bruto);
+  if (modelo) {
+    const fim = modelo[1].slice(modelo[1].lastIndexOf("}") + 1);
+    const nome = modelo[1].replace(/\{\d+\}/g, "X");
+    return { nome, aceito: fim.length > 0 && !ENV_CREDENCIAL.test(fim) };
+  }
+  return { nome: bruto.slice(0, 60), aceito: false };
+}
 
 /** Percorre recursos (lista ou objeto) inclusive dentro de módulos aninhados. */
 function* recursos(template, caminho = "raiz") {
@@ -105,7 +176,7 @@ const citaBancoWeb = (texto) => /['"]database-url['"]/.test(texto);
 const citaBancoColetor = (texto) => /['"]database-url-coletor['"]/.test(texto);
 // Nomes permitidos em cada lista de acesso a segredos (regra 9). Cada item precisa ser literal.
 const NOMES_WEB = new Set(["database-url", "nextauth-secret", "totp-encryption-key", "entra-client-id", "entra-tenant-id", "entra-client-secret"]);
-const NOMES_COLETOR = new Set(["database-url-coletor", "gw-ms-client-id", "gw-ms-cert-pem", "gw-ms-key-pem", "gw-google-sa-email", "gw-google-sa-key-pem", "gw-alerta-webhook-url", "gw-alerta-webhook-segredo"]);
+const NOMES_COLETOR = new Set(["database-url-coletor", "gw-ms-client-id", "gw-ms-cert-pem", "gw-ms-key-pem", "gw-google-sa-email", "gw-google-sa-key-pem", "gw-alerta-webhook-url", "gw-alerta-webhook-segredo", "gw-alerta-email-senha", "gw-alerta-jira-token", "gw-alerta-servicenow-senha"]);
 
 /**
  * Confere uma lista de segredos por ESTRUTURA (lista de permissão, não de proibição):
@@ -280,6 +351,32 @@ export function verificarTemplate(t, rotulo = "template") {
     // 9. O coletor usa a própria conexão: a database-url-coletor vira a DATABASE_URL dele.
     if (citaBancoWeb(textoColetor)) falhar("o coletor referencia a database-url da web");
     if (!/["']database-url-coletor["']\s*:\s*["']DATABASE_URL["']/.test(textoColetor)) falhar("a DATABASE_URL do coletor não vem da database-url-coletor");
+    // 10. Credencial do coletor só pelo Key Vault: variável de senha, token ou segredo com `value` é recusada.
+    // O env costuma ser expressão ARM (createObject) e pode vir de variáveis: confere o texto expandido,
+    // em qualquer ordem de chaves, e também o env em lista literal.
+    const envBruto = coletor.r.properties?.template?.containers?.map((c) => c.env) ?? [];
+    const env = expandido({ env: envBruto }, coletor.template);
+    const pares = [
+      ...objetosArm(env),
+      ...envBruto.flatMap((e) => (Array.isArray(e) ? e : [])).map((o) => Object.entries(o ?? {}).map(([k, v]) => [k, typeof v === "string" ? `'${v}'` : JSON.stringify(v)])),
+    ];
+    for (const obj of pares) {
+      const mapa = new Map(obj);
+      if (!mapa.has("name")) continue;
+      const { nome, aceito } = nomeDeVariavel(String(mapa.get("name")));
+      if (!aceito) falhar(`o coletor tem variável de ambiente com nome montado por expressão (${nome}): nome precisa ser literal`);
+      else if (mapa.has("value") && ENV_CREDENCIAL.test(nome)) falhar(`o coletor recebe ${nome} como valor no template (credencial só por secretRef do Key Vault)`);
+    }
+    // Segredos do Container App (web e coletor): todos por referência ao Key Vault, nenhum com valor.
+    for (const app of [coletor, todos.find((x) => x.nome === "web" && tipo(x.r) === "microsoft.app/containerapps")].filter(Boolean)) {
+      const conf = app.r.properties?.configuration ?? {};
+      const itens = [...(Array.isArray(conf.secrets) ? conf.secrets : []), ...(Array.isArray(conf.copy) ? conf.copy.filter((c) => c?.name === "secrets").map((c) => c.input) : [])];
+      if (typeof conf.secrets === "string") falhar(`${app.nome}: configuration.secrets montado por expressão (precisa ser lista com keyVaultUrl)`);
+      for (const s of itens) if (!s || s.value !== undefined || !s.keyVaultUrl) falhar(`${app.nome}: segredo do Container App sem keyVaultUrl ou com valor no template`);
+    }
+    // Parâmetro seguro dentro de empty(...) ou startsWith(..., 'https://') é só condição (liga ou valida o segredo), não valor.
+    const envSemCondicoes = env.replace(/empty\(parameters\('[A-Za-z0-9]+'\)\)/g, "").replace(/startsWith\(parameters\('[A-Za-z0-9]+'\),\s*'[^']*'\)/g, "");
+    for (const p of PARAMETROS_COLETOR) if (envSemCondicoes.includes(`parameters('${p}')`)) falhar(`o coletor recebe o parâmetro seguro ${p} direto no ambiente (só pelo Key Vault)`);
   }
 
   // 7. Chave do Google condicionada à ausência de federação (template de cima e módulo de segredos)

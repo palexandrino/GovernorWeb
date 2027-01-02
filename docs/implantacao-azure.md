@@ -64,8 +64,9 @@ Os segredos entram como parâmetros `@secure()`, lidos de variáveis de ambiente
 | `gw-ms-client-id`, `gw-ms-cert-pem`, `gw-ms-key-pem` | — | ✓ |
 | `gw-google-sa-email` e, só sem federação, `gw-google-sa-key-pem` | — | ✓ |
 | `gw-alerta-webhook-url` e, com assinatura, `gw-alerta-webhook-segredo` (opcionais) | — | ✓ |
+| `gw-alerta-email-senha`, `gw-alerta-jira-token`, `gw-alerta-servicenow-senha` (opcionais, só com o canal ligado) | — | ✓ |
 
-A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, se a web alcançar a conexão do coletor ou o coletor a da web (regra 9), ou se o cofre sair do modo RBAC. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
+A web recebe só o client ID do app de coleta, como variável comum (`GW_MS_CLIENT_ID`), para montar o link de consentimento. O CI compila os templates e roda `scripts/verificar-infra.mjs`, que falha se algum papel de dados do Key Vault (ou Owner/User Access Administrator) ficar fora do escopo de um segredo, se a web alcançar um segredo `gw-*` ou um parâmetro seguro do coletor, se o coletor tiver ingress ou dividir identidade com a web, se a web alcançar a conexão do coletor ou o coletor a da web (regra 9), ou se o cofre sair do modo RBAC. Desde a v0.3.0-alpha.5 (regra 10), falha também se uma variável de senha, token, segredo ou a URL do webhook chegar ao coletor como valor no template, se um segredo de Container App (web ou coletor) tiver valor em vez de `keyVaultUrl`, ou se o nome de uma variável do coletor for montado por expressão que possa esconder uma credencial. O próprio verificador é testado no CI com mutações conhecidas (`scripts/verificar-infra-mutacoes.mjs`).
 
 O script de implantação precisa do `jq` (já vem no Cloud Shell). Antes e depois de gravar os segredos, ele remove da web qualquer acesso ao cofre inteiro e, no fim, aborta se a web tiver papel de dados do Key Vault fora dos próprios segredos, inclusive herdado do resource group ou da assinatura (esses ele não apaga: mostra quais são para você remover). Ao desligar o coletor, os segredos `gw-*` e as atribuições do coletor continuam no cofre (o deploy incremental não apaga); a web nunca os lê, mas apague-os se o coletor não voltar.
 
@@ -221,9 +222,13 @@ npm run auditoria:verificar -- --ancoras ancoras.json
 
 Remover o resource group exige tirar a trava `*-nao-apagar` da conta da âncora. Com a política bloqueada, a conta só sai depois que todas as âncoras passarem da retenção.
 
-## 7. Alertas por webhook
+## 7. Alertas e integrações de saída
 
-Opcionais. Defina antes do script, como as demais variáveis:
+Opcionais e combináveis. Formato, campos e comportamento de cada canal: [alertas.md](alertas.md).
+
+### Webhook
+
+Defina antes do script, como as demais variáveis:
 
 ```bash
 export GW_ALERTA_WEBHOOK_URL="https://receptor.exemplo.com/governorweb"   # só https://
@@ -233,7 +238,35 @@ export GW_ALERTA_SEVERIDADE_MINIMA="ALTA"                                 # BAIX
 
 A URL e o segredo vão para o Key Vault (`gw-alerta-webhook-url` e `gw-alerta-webhook-segredo`) e só o coletor os lê. O template falha se a URL não começar com `https://`, e o verificador de infra recusa o template que entregue esses segredos à web. `GW_URL_PUBLICA` é preenchida com o FQDN da web, para o link do alerta. Sem `GW_ALERTA_WEBHOOK_URL`, os alertas ficam desligados. Para desligar depois, rode o script sem a variável; o segredo antigo continua no cofre (o deploy incremental não apaga), então apague-o.
 
-Formato do corpo, assinatura e como conferir no receptor: [alertas.md](alertas.md). Sem egress controlado (exceção E3), o coletor alcança o host do webhook como qualquer outro; ao fechar a saída, inclua esse host.
+### E-mail, syslog, Jira e ServiceNow
+
+```bash
+# E-mail (TLS obrigatório)
+export GW_ALERTA_EMAIL_SMTP_HOST="smtp.office365.com" GW_ALERTA_EMAIL_SMTP_USUARIO="governorweb@empresa.com"
+export GW_ALERTA_EMAIL_SMTP_SENHA="..." GW_ALERTA_EMAIL_DE="governorweb@empresa.com" GW_ALERTA_EMAIL_PARA="soc@empresa.com"
+# Syslog em CEF sobre TLS (CA opcional, em PEM)
+export GW_ALERTA_SYSLOG_HOST="siem.empresa.com" GW_ALERTA_SYSLOG_CA_PEM="$(cat ca-do-siem.pem)"
+# Jira Cloud
+export GW_ALERTA_JIRA_URL="https://empresa.atlassian.net" GW_ALERTA_JIRA_EMAIL="bot@empresa.com"
+export GW_ALERTA_JIRA_TOKEN="..." GW_ALERTA_JIRA_PROJETO="SEG"
+# ServiceNow
+export GW_ALERTA_SERVICENOW_URL="https://empresa.service-now.com" GW_ALERTA_SERVICENOW_USUARIO="gw.integracao"
+export GW_ALERTA_SERVICENOW_SENHA="..." GW_ALERTA_SERVICENOW_GRUPO="Segurança da Informação"
+```
+
+Senha SMTP, token do Jira e senha do ServiceNow vão para o Key Vault (`gw-alerta-email-senha`, `gw-alerta-jira-token`, `gw-alerta-servicenow-senha`), só com o canal ligado, e só o coletor os lê. Endereços, usuários e o projeto vão como variáveis comuns do coletor. Severidade própria por canal: parâmetro `alertaSeveridadePorCanal` no `.bicepparam` (ex.: `{ JIRA: 'CRITICA', SENTINEL: 'MEDIA' }`).
+
+### Microsoft Sentinel
+
+```bash
+export GW_ALERTA_SENTINEL=1
+# Opcional: o workspace do Sentinel, se não for o da plataforma (mesma assinatura)
+export GW_ALERTA_SENTINEL_WORKSPACE="sentinel-soc" GW_ALERTA_SENTINEL_WORKSPACE_RG="rg-soc"
+```
+
+O deploy cria, no resource group do workspace, a tabela `GovernorWebAlertas_CL` (retenção de 90 dias), um endpoint de coleta (DCE) e uma regra de coleta (DCR), e dá à identidade do coletor só *Monitoring Metrics Publisher* nessa DCR. O endpoint e o id da DCR vão para o coletor como variáveis comuns. Nenhuma chave de workspace nem segredo. Quem implanta precisa poder criar esses recursos e atribuir o papel no resource group do workspace.
+
+Sem egress controlado (exceção E3), o coletor alcança os hosts de saída como qualquer outro; ao fechar a saída, inclua os hosts dos canais ligados (o do webhook, o SMTP, `*.ingest.monitor.azure.com`, o receptor syslog, o Jira e o ServiceNow).
 
 ## 8. Remover e recriar
 

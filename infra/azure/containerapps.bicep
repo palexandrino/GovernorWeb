@@ -70,6 +70,66 @@ param alertaWebhookSegredo string = ''
 @allowed(['BAIXA', 'MEDIA', 'ALTA', 'CRITICA'])
 param alertaSeveridadeMinima string = 'ALTA'
 
+// ─── Outras integrações de saída (v0.3.0-alpha.5; ver docs/alertas.md) ───────
+// Endereços e nomes vão como variáveis do coletor; senhas e tokens, para o Key Vault.
+
+@description('E-mail: servidor SMTP (ex.: smtp.office365.com). Vazio desliga o canal.')
+param alertaEmailSmtpHost string = ''
+@description('E-mail: porta SMTP (587 com STARTTLS ou 465 com TLS direto).')
+param alertaEmailSmtpPorta string = '587'
+@description('E-mail: usuário SMTP (opcional).')
+param alertaEmailSmtpUsuario string = ''
+@secure()
+@description('E-mail: senha SMTP (opcional). Vai para o Key Vault.')
+param alertaEmailSmtpSenha string = ''
+@description('E-mail: remetente.')
+param alertaEmailDe string = ''
+@description('E-mail: destinatários, separados por vírgula (até 20).')
+param alertaEmailPara string = ''
+
+@description('Microsoft Sentinel: cria tabela, DCE e DCR no workspace e dá à identidade do coletor só o papel de publicar nessa DCR.')
+param alertaSentinel bool = false
+@description('Sentinel: workspace do Log Analytics usado pelo Sentinel (vazio = o workspace da plataforma).')
+param alertaSentinelWorkspaceNome string = ''
+@description('Sentinel: resource group desse workspace (vazio = este).')
+param alertaSentinelWorkspaceRg string = ''
+@description('Sentinel: região desse workspace (vazio = a deste deploy).')
+param alertaSentinelLocal string = ''
+
+@description('Syslog (CEF sobre TLS): host do receptor. Vazio desliga o canal.')
+param alertaSyslogHost string = ''
+@description('Syslog: porta TLS do receptor.')
+param alertaSyslogPorta string = '6514'
+@description('Syslog: CA que assina o certificado do receptor, em PEM (opcional; valor público).')
+param alertaSyslogCaPem string = ''
+@description('Syslog: nome conferido no certificado quando o host é um IP (opcional).')
+param alertaSyslogNomeServidor string = ''
+
+@description('Jira Cloud: endereço base (https://empresa.atlassian.net). Vazio desliga o canal.')
+param alertaJiraUrl string = ''
+@description('Jira: e-mail da conta de integração.')
+param alertaJiraEmail string = ''
+@secure()
+@description('Jira: token de API da conta de integração. Vai para o Key Vault.')
+param alertaJiraToken string = ''
+@description('Jira: chave do projeto (ex.: SEG).')
+param alertaJiraProjeto string = ''
+@description('Jira: tipo do chamado.')
+param alertaJiraTipo string = 'Task'
+
+@description('ServiceNow: endereço base (https://empresa.service-now.com). Vazio desliga o canal.')
+param alertaServiceNowUrl string = ''
+@description('ServiceNow: usuário de integração.')
+param alertaServiceNowUsuario string = ''
+@secure()
+@description('ServiceNow: senha do usuário de integração. Vai para o Key Vault.')
+param alertaServiceNowSenha string = ''
+@description('ServiceNow: grupo de atribuição (nome ou sys_id; opcional).')
+param alertaServiceNowGrupo string = ''
+
+@description('Severidade mínima por canal (vazio = a geral). Ex.: { JIRA: \'CRITICA\', SENTINEL: \'MEDIA\' }.')
+param alertaSeveridadePorCanal object = {}
+
 @description('Application ID URI do app do Entra que o provedor do pool aceita como audiência (ex.: api://governorweb-google).')
 param googleWifRecursoEntra string = ''
 
@@ -201,6 +261,9 @@ module gravacaoSegredos 'modulos/segredos.bicep' = {
     googleWifAudience: googleWifAudience
     alertaWebhookUrl: alertaWebhookUrl
     alertaWebhookSegredo: alertaWebhookSegredo
+    alertaEmailSenha: empty(alertaEmailSmtpHost) ? '' : alertaEmailSmtpSenha
+    alertaJiraToken: empty(alertaJiraUrl) ? '' : alertaJiraToken
+    alertaServiceNowSenha: empty(alertaServiceNowUrl) ? '' : alertaServiceNowSenha
   }
 }
 
@@ -210,6 +273,72 @@ var validacaoAlerta = empty(alertaWebhookUrl) || startsWith(alertaWebhookUrl, 'h
   : fail('alertaWebhookUrl precisa começar com https://.')
 var comAlerta = validacaoAlerta && !empty(alertaWebhookUrl)
 var comAlertaAssinatura = comAlerta && !empty(alertaWebhookSegredo)
+var comEmailSenha = comColetor && !empty(alertaEmailSmtpHost) && !empty(alertaEmailSmtpSenha)
+var comJiraToken = comColetor && !empty(alertaJiraUrl) && !empty(alertaJiraToken)
+var comServiceNowSenha = comColetor && !empty(alertaServiceNowUrl) && !empty(alertaServiceNowSenha)
+var comSentinel = comColetor && alertaSentinel
+
+// Sentinel: tabela, DCE e DCR no resource group do workspace; a identidade do coletor só publica nessa DCR.
+module sentinel 'modulos/sentinel.bicep' = if (comSentinel) {
+  name: 'governorweb-sentinel'
+  scope: resourceGroup(empty(alertaSentinelWorkspaceRg) ? resourceGroup().name : alertaSentinelWorkspaceRg)
+  params: {
+    prefixo: prefixo
+    local: empty(alertaSentinelLocal) ? local : alertaSentinelLocal
+    workspaceNome: empty(alertaSentinelWorkspaceNome) ? base.outputs.logsNome : alertaSentinelWorkspaceNome
+    coletorPrincipalId: comColetor ? identidadeColetor!.properties.principalId : ''
+  }
+}
+
+// Variáveis (não secretas) das integrações de saída: só as dos canais ligados.
+var envSeveridadePorCanal = [for c in items(alertaSeveridadePorCanal): { name: 'GW_ALERTA_${toUpper(c.key)}_SEVERIDADE_MINIMA', value: string(c.value) }]
+var envIntegracoes = concat(
+  empty(alertaEmailSmtpHost)
+    ? []
+    : concat(
+        [
+          { name: 'GW_ALERTA_EMAIL_SMTP_HOST', value: alertaEmailSmtpHost }
+          { name: 'GW_ALERTA_EMAIL_SMTP_PORTA', value: alertaEmailSmtpPorta }
+          { name: 'GW_ALERTA_EMAIL_DE', value: alertaEmailDe }
+          { name: 'GW_ALERTA_EMAIL_PARA', value: alertaEmailPara }
+        ],
+        empty(alertaEmailSmtpUsuario) ? [] : [{ name: 'GW_ALERTA_EMAIL_SMTP_USUARIO', value: alertaEmailSmtpUsuario }]
+      ),
+  comSentinel
+    ? [
+        { name: 'GW_ALERTA_SENTINEL_ENDPOINT', value: sentinel!.outputs.endpoint }
+        { name: 'GW_ALERTA_SENTINEL_DCR_ID', value: sentinel!.outputs.dcrId }
+      ]
+    : [],
+  empty(alertaSyslogHost)
+    ? []
+    : concat(
+        [
+          { name: 'GW_ALERTA_SYSLOG_HOST', value: alertaSyslogHost }
+          { name: 'GW_ALERTA_SYSLOG_PORTA', value: alertaSyslogPorta }
+        ],
+        empty(alertaSyslogCaPem) ? [] : [{ name: 'GW_ALERTA_SYSLOG_CA_PEM', value: alertaSyslogCaPem }],
+        empty(alertaSyslogNomeServidor) ? [] : [{ name: 'GW_ALERTA_SYSLOG_NOME_SERVIDOR', value: alertaSyslogNomeServidor }]
+      ),
+  empty(alertaJiraUrl)
+    ? []
+    : [
+        { name: 'GW_ALERTA_JIRA_URL', value: alertaJiraUrl }
+        { name: 'GW_ALERTA_JIRA_EMAIL', value: alertaJiraEmail }
+        { name: 'GW_ALERTA_JIRA_PROJETO', value: alertaJiraProjeto }
+        { name: 'GW_ALERTA_JIRA_TIPO', value: alertaJiraTipo }
+      ],
+  empty(alertaServiceNowUrl)
+    ? []
+    : concat(
+        [
+          { name: 'GW_ALERTA_SERVICENOW_URL', value: alertaServiceNowUrl }
+          { name: 'GW_ALERTA_SERVICENOW_USUARIO', value: alertaServiceNowUsuario }
+        ],
+        empty(alertaServiceNowGrupo) ? [] : [{ name: 'GW_ALERTA_SERVICENOW_GRUPO', value: alertaServiceNowGrupo }]
+      ),
+  envSeveridadePorCanal
+)
 
 
 // Ambiente com workload profiles (perfil Consumption): aceita sub-rede delegada e NAT Gateway.
@@ -316,7 +445,10 @@ var segredosColetor = concat(
   empty(googleSaEmail) ? [] : ['gw-google-sa-email'],
   empty(googleSaEmail) || !empty(googleWifAudience) ? [] : ['gw-google-sa-key-pem'],
   comAlerta ? ['gw-alerta-webhook-url'] : [],
-  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : []
+  comAlertaAssinatura ? ['gw-alerta-webhook-segredo'] : [],
+  comEmailSenha ? ['gw-alerta-email-senha'] : [],
+  comJiraToken ? ['gw-alerta-jira-token'] : [],
+  comServiceNowSenha ? ['gw-alerta-servicenow-senha'] : []
 )
 var variavelDoSegredo = {
   'database-url-coletor': 'DATABASE_URL'
@@ -327,6 +459,9 @@ var variavelDoSegredo = {
   'gw-google-sa-key-pem': 'GW_GOOGLE_SA_KEY_PEM'
   'gw-alerta-webhook-url': 'GW_ALERTA_WEBHOOK_URL'
   'gw-alerta-webhook-segredo': 'GW_ALERTA_WEBHOOK_SEGREDO'
+  'gw-alerta-email-senha': 'GW_ALERTA_EMAIL_SMTP_SENHA'
+  'gw-alerta-jira-token': 'GW_ALERTA_JIRA_TOKEN'
+  'gw-alerta-servicenow-senha': 'GW_ALERTA_SERVICENOW_SENHA'
 }
 
 var envSegredosColetor = [for nome in segredosColetor: { name: variavelDoSegredo[nome], secretRef: nome }]
@@ -361,6 +496,7 @@ resource coletor 'Microsoft.App/containerApps@2024-03-01' = if (implantarAplicac
           resources: { cpu: json('0.5'), memory: '1Gi' }
           env: concat(
             envSegredosColetor,
+            envIntegracoes,
             // Client ID da identidade gerenciada do coletor (valor público): pede o token do Entra
             // que o STS do Google troca e o token do Storage para gravar a âncora de auditoria.
             [

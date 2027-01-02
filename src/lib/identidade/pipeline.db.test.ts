@@ -8,6 +8,9 @@ import { autorizarIdentificador } from "@/test/autorizacao";
 import { comoColetor, poolColetor } from "@/test/papeis";
 import { Pool } from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { montarCorpo, type AlertaParaEnvio } from "@/lib/alertas/montar";
+import type { Canal } from "@/lib/alertas/config";
+import type { Enviar } from "@/lib/alertas/canais";
 
 vi.mock("server-only", () => ({}));
 
@@ -280,22 +283,28 @@ describe("fila de coleta e execução", () => {
     };
     const { fetchFalso } = criarFetchFalso(rotas);
     const enviados: { corpo: string; id: string }[] = [];
+    const urlPublica = "https://painel.exemplo.test";
+    // Dois canais: o webhook (a partir de ALTA) recebe; o e-mail só a partir de CRÍTICA, então não.
+    const canalEmail = { canal: "EMAIL" as const, host: "smtp.exemplo.test", porta: 587, semTls: false, usuario: null, senha: null, de: "gw@exemplo.test", para: ["soc@exemplo.test"], severidadeMinima: "CRITICA" as const };
     const alertas = {
-      config: { url: new URL("https://alertas.exemplo.test/hook"), segredo: null, severidadeMinima: "ALTA" as const, urlPublica: "https://painel.exemplo.test" },
-      enviar: async (corpo: string, id: string) => {
-        enviados.push({ corpo, id });
-        return { ok: true, erro: null };
-      },
+      config: { severidadeMinima: "ALTA" as const, urlPublica, canais: [{ canal: "WEBHOOK" as const, url: new URL("https://alertas.exemplo.test/hook"), segredo: null, severidadeMinima: "ALTA" as const }, canalEmail] },
+      enviadores: new Map<Canal, Enviar>([
+        ["WEBHOOK", async (alerta: AlertaParaEnvio) => {
+          enviados.push({ corpo: montarCorpo(alerta, urlPublica), id: alerta.id });
+          return { ok: true, erro: null };
+        }],
+        ["EMAIL", async () => ({ ok: false, erro: "não deveria ser chamado" })],
+      ]),
     };
     expect(await executarNoColetor(pega!, { fetchImpl: criarFetchSomenteLeitura(fetchFalso), agora: () => new Date(), alertas })).toBe("CONCLUIDA");
 
     const r = await comOrganizacao(ctxAdmin(), async (tx) => ({
       mudancas: await tx.mudanca.findMany({ where: { coletaId }, select: { id: true, tipo: true, severidade: true, conta: { select: { login: true } } } }),
-      alertas: await tx.alertaSaida.findMany({ where: { origem: "MUDANCA" }, select: { referenciaId: true, categoria: true, estado: true, tentativas: true } }),
+      alertas: await tx.alertaSaida.findMany({ where: { origem: "MUDANCA" }, select: { canal: true, referenciaId: true, categoria: true, estado: true, tentativas: true } }),
       coleta: await tx.coleta.findUnique({ where: { id: coletaId }, select: { resumo: true } }),
     }));
     expect(r.mudancas.map((m) => [m.tipo, m.severidade, m.conta?.login])).toEqual([["MFA_REMOVIDO", "ALTA", "diego.rocha@empresa-demo.com.br"]]);
-    expect(r.alertas).toEqual([{ referenciaId: r.mudancas[0]?.id, categoria: "MFA_REMOVIDO", estado: "ENVIADO", tentativas: 1 }]);
+    expect(r.alertas).toEqual([{ canal: "WEBHOOK", referenciaId: r.mudancas[0]?.id, categoria: "MFA_REMOVIDO", estado: "ENVIADO", tentativas: 1 }]);
     expect(r.coleta?.resumo).toMatchObject({ mudancas: 1, alertasEnfileirados: 1 });
     expect(enviados).toHaveLength(1);
     expect(enviados[0]?.corpo).toContain('"categoria":"MFA_REMOVIDO"');
